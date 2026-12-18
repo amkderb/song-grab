@@ -1,6 +1,8 @@
 package com.ace.songgrab
 
+import android.content.Context
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -29,6 +31,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,6 +60,9 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val folderLabel = folderLabelFor(context, folderUri)
+    val prefs = remember { context.getSharedPreferences("songgrab", Context.MODE_PRIVATE) }
+    var showAddOns by remember { mutableStateOf(false) }
+    var sources by remember { mutableStateOf(loadEnabledSources(prefs)) }
 
     val picker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
@@ -68,6 +77,19 @@ fun SettingsScreen(
             }
             onFolderUriChange(uri.toString())
         }
+    }
+
+    if (showAddOns) {
+        BackHandler { showAddOns = false }
+        AddOnsScreen(
+            sources = sources,
+            onSourcesChange = { updated ->
+                sources = updated
+                saveEnabledSources(prefs, updated)
+            },
+            onBack = { showAddOns = false }
+        )
+        return
     }
 
     Column(
@@ -185,6 +207,22 @@ fun SettingsScreen(
                 checked = settings.wifiOnly,
                 onCheckedChange = { onSettingsChange(settings.copy(wifiOnly = it)) }
             )
+        }
+
+        Spacer(Modifier.height(16.dp))
+        Text("Add-ons", style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "Search sources: ${sourceSummary(sources)}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(8.dp))
+        Button(
+            onClick = { showAddOns = true },
+            contentPadding = PaddingValues(horizontal = 14.dp)
+        ) {
+            Text("Manage sources")
         }
 
         Spacer(Modifier.height(16.dp))
