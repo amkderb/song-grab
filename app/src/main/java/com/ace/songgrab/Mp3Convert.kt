@@ -34,8 +34,11 @@ import java.io.FileOutputStream
  * that to a 128 kbps CBR mp3. jump3r's LameEncoder wrapper needs
  * javax.sound.sampled, which Android does not have, so the LAME engine
  * (de.sciss.jump3r.mp3.Lame) is driven directly.
+ *
+ * startMs/endMs (0 = none) cut a clip while converting: decoding starts at the
+ * nearest sync frame and stops at endMs.
  */
-suspend fun convertToMp3(input: File, output: File): String? {
+suspend fun convertToMp3(input: File, output: File, startMs: Long = 0L, endMs: Long = 0L): String? {
     var extractor: MediaExtractor? = null
     var decoder: MediaCodec? = null
     val lame = LameEngine()
@@ -60,6 +63,10 @@ suspend fun convertToMp3(input: File, output: File): String? {
             return "no audio track found in the m4a"
         }
         ex.selectTrack(trackIndex)
+        if (startMs > 0) {
+            ex.seekTo(startMs * 1000L, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+        }
+        val clipEndUs = if (endMs > 0) endMs * 1000L else Long.MAX_VALUE
         val mime = format.getString(MediaFormat.KEY_MIME) ?: ""
         val dec = MediaCodec.createDecoderByType(mime)
         decoder = dec
@@ -87,7 +94,12 @@ suspend fun convertToMp3(input: File, output: File): String? {
                         dec.queueInputBuffer(inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                         inputDone = true
                     } else {
-                        val sampleSize = ex.readSampleData(inBuf, 0)
+                        val sampleTime = ex.sampleTime
+                        val sampleSize = if (sampleTime >= 0 && sampleTime > clipEndUs) {
+                            -1
+                        } else {
+                            ex.readSampleData(inBuf, 0)
+                        }
                         if (sampleSize < 0) {
                             dec.queueInputBuffer(inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             inputDone = true
@@ -325,12 +337,12 @@ private class LameEngine {
 
     fun release() {
         val g = gfp
-        gfp = null
         if (g != null) {
             try {
                 lame.lame_close(g)
             } catch (_: Exception) {
             }
         }
+        gfp = null
     }
 }
