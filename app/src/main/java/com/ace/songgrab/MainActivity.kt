@@ -663,7 +663,8 @@ suspend fun downloadSong(
     control: DownloadControl,
     onProgress: suspend (Float) -> Unit
 ): SavedFile {
-    val info = StreamInfo.getInfo(ServiceList.YouTube, item.url)
+    val extractorService = NewPipe.getServiceByUrl(item.url)
+    val info = StreamInfo.getInfo(extractorService, item.url)
     val stream = pickAudio(info.audioStreams)
         ?: throw IOException("No audio stream found for this video")
     val suffix = stream.format?.suffix ?: "m4a"
