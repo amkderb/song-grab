@@ -48,8 +48,8 @@ class PreviewPlayer(private val context: Context) {
     private fun monoRenderers(): DefaultRenderersFactory {
         val mixing = ChannelMixingAudioProcessor()
         try {
-            mixing.putChannelMixingMatrix(ChannelMixingMatrix.createForConstantGain(1, 1))
-            mixing.putChannelMixingMatrix(ChannelMixingMatrix.createForConstantGain(2, 1))
+            mixing.putChannelMixingMatrix(ChannelMixingMatrix(1, 1, floatArrayOf(1f)))
+            mixing.putChannelMixingMatrix(ChannelMixingMatrix(2, 1, floatArrayOf(0.5f, 0.5f)))
         } catch (_: Exception) {
         }
         return object : DefaultRenderersFactory(context) {
@@ -303,7 +303,6 @@ fun describeErrorText(e: Exception): String {
 
 fun resolveAudioStreamUrl(item: SongResult): String {
     if (item.direct) return item.url
-    if (item.kind == "peertube" || item.kind == "archive") return resolveDirectOrAddon(item)
     ensureNewPipe()
     val service = NewPipe.getServiceByUrl(item.url)
     val info = StreamInfo.getInfo(service, item.url)
