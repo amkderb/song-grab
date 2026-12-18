@@ -55,6 +55,7 @@ fun SonarScreen(onOpenSettings: () -> Unit, folderUri: String?) {
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var searching by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    var messageIsError by remember { mutableStateOf(true) }
     var pending by remember { mutableStateOf<SongResult?>(null) }
     val folderLabel = folderLabelFor(context, folderUri)
 
@@ -274,14 +275,34 @@ fun SonarScreen(onOpenSettings: () -> Unit, folderUri: String?) {
         if (text.isEmpty()) return
         searching = true
         message = null
+        messageIsError = true
         selected = emptySet()
+        val enabled = loadEnabledSources(prefs)
         scope.launch {
             try {
-                val outcome = withContext(Dispatchers.IO) { fetchResults(text) }
+                val outcome = withContext(Dispatchers.IO) { searchAll(text, enabled) }
                 results = outcome.items.take(20)
-                message = outcome.note ?: if (results.isEmpty()) "No results found" else null
+                if (results.isEmpty()) {
+                    message = outcome.note ?: "No results found"
+                    val note = outcome.note
+                    messageIsError = note != null && (
+                        note.contains("failed", ignoreCase = true) ||
+                            note.contains("error", ignoreCase = true) ||
+                            note.contains("Unsupported", ignoreCase = true) ||
+                            note.contains("Could not", ignoreCase = true) ||
+                            note.contains("returned", ignoreCase = true) ||
+                            note.contains("HTTP")
+                        )
+                } else {
+                    message = outcome.note
+                    messageIsError = false
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
+                results = emptyList()
                 message = "Failed: ${e.message ?: e.javaClass.simpleName}"
+                messageIsError = true
             } finally {
                 searching = false
             }
@@ -361,9 +382,9 @@ fun SonarScreen(onOpenSettings: () -> Unit, folderUri: String?) {
         message?.let { msg ->
             Text(
                 msg,
-                color = MaterialTheme.colorScheme.error,
+                color = if (messageIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
-                maxLines = 3,
+                maxLines = 4,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -587,7 +608,12 @@ private fun ResultRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 val meta = buildString {
-                    if (item.uploader.isNotBlank()) append(item.uploader)
+                    val source = sourceLabelForUrl(item.url)
+                    if (source.isNotBlank()) append(source)
+                    if (item.uploader.isNotBlank()) {
+                        if (isNotEmpty()) append(" · ")
+                        append(item.uploader)
+                    }
                     val dur = fmtDuration(item.duration)
                     if (dur.isNotEmpty()) {
                         if (isNotEmpty()) append(" · ")
