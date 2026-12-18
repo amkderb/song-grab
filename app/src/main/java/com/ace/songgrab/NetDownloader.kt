@@ -5,6 +5,8 @@ import org.schabi.newpipe.extractor.downloader.Request
 import org.schabi.newpipe.extractor.downloader.Response
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.LinkedHashMap
+import java.util.zip.GZIPInputStream
 
 class NetDownloader : Downloader() {
 
@@ -19,7 +21,7 @@ class NetDownloader : Downloader() {
         val headers = request.headers()
         if (headers != null) {
             for ((name, values) in headers) {
-                if (name.isNullOrBlank()) continue
+                if (name.isNullOrBlank() || values == null || values.isEmpty()) continue
                 conn.setRequestProperty(name, values.joinToString(", "))
             }
         }
@@ -27,7 +29,7 @@ class NetDownloader : Downloader() {
         val method = request.httpMethod()
         conn.requestMethod = method
 
-        if (method == "POST") {
+        if (method == "POST" || method == "PUT" || method == "PATCH") {
             val data = request.dataToSend()
             if (data != null) {
                 conn.doOutput = true
@@ -42,11 +44,19 @@ class NetDownloader : Downloader() {
         val fields = conn.headerFields
         if (fields != null) {
             for ((key, value) in fields) {
-                if (key != null) responseHeaders[key] = value
+                if (key != null && value != null) responseHeaders[key] = value
             }
         }
+        val gzipped = conn.contentEncoding?.lowercase()?.contains("gzip") == true
         val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-        val body = stream?.bufferedReader()?.use { it.readText() } ?: ""
+        val body = if (stream == null) {
+            ""
+        } else {
+            stream.use { input ->
+                val source = if (gzipped) GZIPInputStream(input) else input
+                source.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            }
+        }
         val finalUrl = conn.url?.toString() ?: request.url()
         conn.disconnect()
         return Response(code, message, responseHeaders, body, finalUrl)
