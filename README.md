@@ -1,7 +1,27 @@
-# Sonar
+# Sonar (com.ace.songgrab)
 
-Personal Android app for Ace, private use only. Any audio: songs, Quran recitations, lectures, podcast episodes. Search YouTube by name or paste a YouTube link (single video, playlist or channel; 20 text-only results), or paste a Spotify link (it looks the track up on YouTube with a note, since Spotify audio is DRM-protected and not downloaded). Multi-select results and download them in one go; the queue runs one at a time with progress, pause, resume and cancel; picks the audio stream closest to 128 kbps; saves as "<title> - <uploader>.<ext>" to Downloads/songgrab/ by default or any folder picked in Settings (remembered); plays saved files in the app; keeps download history (title, path, date, size). Settings: theme dark/light/follow phone, accent colour, serif/sans font, bold text, high contrast, Wi-Fi only, save folder.
+Personal Android downloader for any audio: songs, Quran recitations, lectures, podcasts, plus video. Kotlin + Jetpack Compose, NewPipe Extractor for YouTube / SoundCloud / MediaCCC / Bandcamp.
 
-- Kotlin + Jetpack Compose (Material3), NewPipe Extractor v0.27.1 via JitPack
-- Every push to main builds a signed debug APK on GitHub Actions and publishes `songgrab-<7charsha>.apk` to the `latest` release
-- Fixed signing key `songgrab.p12` is committed so updates install over the top
+Personal use only. Spotify links only read the track name and find it elsewhere; Spotify audio is never downloaded.
+
+## Features
+
+- Search with recent-search suggestions, paste-link button, filter chips (Songs, Videos, Playlists, Long mixes) and an Artist-only filter
+- Sources: YouTube (built in), SoundCloud, MediaCCC, Bandcamp, plus add-ons PeerTube (your own server address), Internet Archive and Jamendo (needs a free client id from developer.jamendo.com)
+- Streaming preview with progress, live level meter (needs mic permission), speed 0.5x-2x, 4 EQ presets, volume boost, mono switch, sleep timer, auto-play-next, lyrics lookup (lyrics.ovh)
+- Audio downloads as 128 kbps mp3 with title/artist/cover tags, video as muxed mp4 up to 720p, HLS support, resume after pause/restart
+- Rename before saving, clip start/end (trim), batch rename of queued items, duplicate warning, one-tap video-to-mp3 after saving
+- Auto subfolders by source or artist, custom save folder, Wi-Fi-only queue (waits for Wi-Fi, pauses on mobile data)
+- Library tab (offline playback, sort newest / largest / by source, last 50 previews), Favorites tab (grabbed twice or more), history of saved files
+- Stats & storage screen with clear cache / clear history, Debug screen (version, build sha, prefs, last error, crash report), About screen
+- Crash handler (CrashApp writes filesDir/crash.txt, crash screen with Copy / Share / Continue), animated sonar splash, home screen widget with a search bar
+- Dark serif bold high-contrast look, accent colour wheel, compact list mode
+
+## Not included
+
+- Song ID from the mic (Shazam-style): every audio-fingerprint API needs an account key, so it is skipped rather than faked.
+- SoundCloud playlists work by pasting a set link (Download all), not as a separate add-on.
+
+## Build
+
+GitHub Actions builds a signed debug APK on every push to `main` and publishes `songgrab.apk` and `songgrab-<7charsha>.apk` to the latest release.
