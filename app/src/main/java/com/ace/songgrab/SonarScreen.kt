@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -40,8 +41,12 @@ fun SonarScreen(onOpenSettings: () -> Unit, folderUri: String?) {
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     val player = remember { SimplePlayer(context) }
+    val previewPlayer = remember { PreviewPlayer(context) }
     DisposableEffect(Unit) {
-        onDispose { player.release() }
+        onDispose {
+            player.release()
+            previewPlayer.release()
+        }
     }
 
     val queue = remember { mutableStateListOf<QueueEntry>() }
@@ -50,6 +55,17 @@ fun SonarScreen(onOpenSettings: () -> Unit, folderUri: String?) {
     var workerRunning by remember { mutableStateOf(false) }
     var history by remember { mutableStateOf(readHistory(prefs)) }
     var playingKey by remember { mutableStateOf<String?>(null) }
+    var previewKey by remember { mutableStateOf<String?>(null) }
+    var previewLoading by remember { mutableStateOf(false) }
+    var previewPlaying by remember { mutableStateOf(false) }
+    var previewError by remember { mutableStateOf<String?>(null) }
+    var previewProgress by remember { mutableStateOf(0f) }
+    LaunchedEffect(previewKey, previewPlaying) {
+        while (previewKey != null && previewPlaying) {
+            previewProgress = previewPlayer.progress()
+            delay(400)
+        }
+    }
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<SongResult>>(emptyList()) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -254,7 +270,68 @@ fun SonarScreen(onOpenSettings: () -> Unit, folderUri: String?) {
         }
     }
 
+    fun stopPreview() {
+        previewPlayer.stop()
+        previewKey = null
+        previewLoading = false
+        previewPlaying = false
+        previewError = null
+        previewProgress = 0f
+    }
+
+    fun togglePreview(item: SongResult) {
+        val url = item.url
+        val same = previewKey == url
+        if (same && previewError == null) {
+            stopPreview()
+            return
+        }
+        stopPreview()
+        player.stop()
+        playingKey = null
+        previewKey = url
+        previewLoading = true
+        scope.launch {
+            try {
+                val streamUrl = withContext(Dispatchers.IO) { resolveAudioStreamUrl(item) }
+                if (previewKey != url) return@launch
+                val started = previewPlayer.play(
+                    streamUrl,
+                    onStarted = {
+                        if (previewKey == url) {
+                            previewLoading = false
+                            previewPlaying = true
+                        }
+                    },
+                    onDone = {
+                        if (previewKey == url) stopPreview()
+                    },
+                    onError = { msg ->
+                        if (previewKey == url) {
+                            previewLoading = false
+                            previewPlaying = false
+                            previewError = msg
+                        }
+                    }
+                )
+                if (!started && previewKey == url) {
+                    previewLoading = false
+                    previewPlaying = false
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (previewKey == url) {
+                    previewLoading = false
+                    previewPlaying = false
+                    previewError = describeErrorText(e)
+                }
+            }
+        }
+    }
+
     fun togglePlay(key: String, ref: String) {
+        if (previewKey != null) stopPreview()
         if (playingKey == key) {
             player.stop()
             playingKey = null
@@ -436,10 +513,18 @@ fun SonarScreen(onOpenSettings: () -> Unit, folderUri: String?) {
                     }
                 }
                 items(results, key = { "r:" + it.url }) { item ->
+                    val previewActive = previewKey == item.url
                     ResultRow(
                         item = item,
                         selected = item.url in selected,
                         queuedStatus = queue.firstOrNull { it.key == item.url }?.status,
+                        preview = PreviewRowState(
+                            active = previewActive,
+                            loading = previewActive && previewLoading,
+                            playing = previewActive && previewPlaying,
+                            error = if (previewActive) previewError else null,
+                            progress = if (previewActive) previewProgress else 0f
+                        ),
                         onToggle = {
                             selected = if (item.url in selected) {
                                 selected - item.url
@@ -447,6 +532,7 @@ fun SonarScreen(onOpenSettings: () -> Unit, folderUri: String?) {
                                 selected + item.url
                             }
                         },
+                        onPreview = { togglePreview(item) },
                         onDownload = { requestDownload(item) }
                     )
                 }
@@ -588,7 +674,9 @@ private fun ResultRow(
     item: SongResult,
     selected: Boolean,
     queuedStatus: QueueStatus?,
+    preview: PreviewRowState,
     onToggle: () -> Unit,
+    onPreview: () -> Unit,
     onDownload: () -> Unit
 ) {
     Card(
@@ -629,8 +717,46 @@ private fun ResultRow(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+                if (preview.active) {
+                    Spacer(Modifier.height(4.dp))
+                    when {
+                        preview.loading || preview.playing -> {
+                            if (preview.playing) {
+                                LinearProgressIndicator(
+                                    progress = { preview.progress },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(3.dp)
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(3.dp)
+                                )
+                            }
+                        }
+                        preview.error != null -> {
+                            Text(
+                                "Preview failed: ${preview.error}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
             }
             Spacer(Modifier.width(6.dp))
+            TextButton(
+                onClick = onPreview,
+                modifier = Modifier.height(36.dp),
+                contentPadding = PaddingValues(horizontal = 6.dp)
+            ) {
+                Text(if (preview.loading || preview.playing) "Stop" else "Play")
+            }
+            Spacer(Modifier.width(2.dp))
             val label = when (queuedStatus) {
                 QueueStatus.QUEUED -> "Queued"
                 QueueStatus.DOWNLOADING -> "Downloading"
