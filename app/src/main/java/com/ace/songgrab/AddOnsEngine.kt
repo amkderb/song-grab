@@ -1,5 +1,6 @@
 package com.ace.songgrab
 
+import android.content.Context
 import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
@@ -18,6 +19,9 @@ import java.net.URLEncoder
  *    developer.jamendo.com (pasted in Settings > Add-ons).
  * Every call throws IOException with the real reason on failure.
  */
+var addonContext: Context? = null
+var addonPrefs: SharedPreferences? = null
+
 object AddOnConfig {
     @Volatile
     var peertubeServer: String = "https://framatube.org"
@@ -29,6 +33,16 @@ object AddOnConfig {
         peertubeServer = prefs.getString("peertube_server", "https://framatube.org") ?: "https://framatube.org"
         jamendoClientId = prefs.getString("jamendo_client_id", "") ?: ""
     }
+}
+
+private fun currentPeertubeServer(): String {
+    val fromPrefs = addonPrefs?.getString("peertube_server", null)
+    return fromPrefs ?: AddOnConfig.peertubeServer
+}
+
+private fun currentJamendoId(): String {
+    val fromPrefs = addonPrefs?.getString("jamendo_client_id", null)
+    return fromPrefs ?: AddOnConfig.jamendoClientId
 }
 
 data class DirectMedia(
@@ -73,7 +87,7 @@ private fun encodePathSegment(name: String): String {
 }
 
 fun peertubeSearch(query: String, limit: Int): List<SongResult> {
-    val server = normalizeServer(AddOnConfig.peertubeServer)
+    val server = normalizeServer(currentPeertubeServer())
     val url = "$server/api/v1/search/videos?search=" + URLEncoder.encode(query, "UTF-8") +
         "&count=$limit&sort=-match"
     val root = JSONObject(addonGetText(url))
@@ -108,7 +122,7 @@ fun peertubeSearch(query: String, limit: Int): List<SongResult> {
 }
 
 fun peertubeDirect(watchUrl: String): DirectMedia {
-    val server = normalizeServer(AddOnConfig.peertubeServer)
+    val server = normalizeServer(currentPeertubeServer())
     val id = when {
         watchUrl.contains("/w/") -> watchUrl.substringAfter("/w/").substringBefore("/").substringBefore("?")
         watchUrl.contains("/videos/watch/") ->
@@ -225,11 +239,12 @@ fun archiveDirect(detailsUrl: String): DirectMedia {
 }
 
 fun jamendoSearch(query: String, clientId: String, limit: Int): List<SongResult> {
-    if (clientId.isBlank()) {
+    val id = clientId.ifBlank { currentJamendoId() }
+    if (id.isBlank()) {
         throw IOException("Jamendo needs a free client id. Add it in Settings > Add-ons > Jamendo.")
     }
     val url = "https://api.jamendo.com/v3.0/tracks/?client_id=" +
-        URLEncoder.encode(clientId.trim(), "UTF-8") +
+        URLEncoder.encode(id.trim(), "UTF-8") +
         "&format=json&limit=$limit&audioformat=mp32&search=" +
         URLEncoder.encode(query, "UTF-8")
     val root = JSONObject(addonGetText(url))

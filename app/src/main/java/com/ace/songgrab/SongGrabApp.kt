@@ -12,14 +12,17 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Application class: sets up NewPipe and installs a crash handler that writes
- * the stack trace to filesDir/crash.txt. MainActivity reads that file on the
- * next start and shows the crash screen (Copy / Share / Continue).
+ * Application class: sets up NewPipe, stores the app context for the add-on
+ * sources, and installs a crash handler that writes the stack trace to
+ * filesDir/crash.txt. MainActivity reads that file on the next start and shows
+ * the crash screen (Copy / Share / Continue).
  */
 class CrashApp : Application() {
     override fun onCreate() {
         super.onCreate()
         ensureNewPipe()
+        addonContext = applicationContext
+        addonPrefs = applicationContext.getSharedPreferences("songgrab", Context.MODE_PRIVATE)
         installCrashHandler(applicationContext)
     }
 }

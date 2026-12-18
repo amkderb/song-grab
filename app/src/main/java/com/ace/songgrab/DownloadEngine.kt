@@ -203,6 +203,14 @@ private suspend fun resolvePick(item: SongResult, mode: DownloadMode): StreamPic
             note = null
         )
     }
+    if (item.kind == "peertube") {
+        val media = peertubeDirect(item.url)
+        return StreamPick(media.url, media.ext, media.mime, item.title, item.uploader, null, media.note)
+    }
+    if (item.kind == "archive") {
+        val media = archiveDirect(item.url)
+        return StreamPick(media.url, media.ext, media.mime, item.title, item.uploader, null, media.note)
+    }
     val service = NewPipe.getServiceByUrl(item.url)
     val info = StreamInfo.getInfo(service, item.url)
     val title = info.name ?: item.title
