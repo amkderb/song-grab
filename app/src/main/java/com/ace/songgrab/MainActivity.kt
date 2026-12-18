@@ -418,9 +418,7 @@ internal fun pickVideo(info: StreamInfo): VideoPick {
         }
         throw IOException("No video stream found for this video")
     }
-    val mp4 = muxed.filter {
-        it.format == MediaFormat.MP4 || (it.format?.suffix ?: "").equals("mp4", ignoreCase = true)
-    }
+    val mp4 = muxed.filter { (it.format?.suffix ?: "").equals("mp4", ignoreCase = true) }
     val pool = if (mp4.isNotEmpty()) mp4 else muxed
     val capped = pool.filter { videoHeight(it) in 1..720 }
     val best = if (capped.isNotEmpty()) {
