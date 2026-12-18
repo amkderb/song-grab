@@ -1,9 +1,17 @@
 package com.ace.songgrab
 
 import android.content.Context
-import android.media.AudioAttributes
-import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import java.io.IOException
@@ -17,7 +25,8 @@ data class PreviewRowState(
 )
 
 class PreviewPlayer(private val context: Context) {
-    private var player: MediaPlayer? = null
+    private var player: ExoPlayer? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     fun play(
         url: String,
@@ -27,31 +36,59 @@ class PreviewPlayer(private val context: Context) {
     ): Boolean {
         stop()
         return try {
-            val headers = mapOf("User-Agent" to NetDownloader.USER_AGENT)
-            val mp = MediaPlayer().apply {
-                setAudioAttributes(
+            val httpFactory = DefaultHttpDataSource.Factory()
+                .setUserAgent(NetDownloader.USER_AGENT)
+                .setDefaultRequestProperties(mapOf("Accept" to "*/*"))
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(20000)
+                .setReadTimeoutMs(30000)
+            val exo = ExoPlayer.Builder(context)
+                .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+                .setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build()
-                )
-                setDataSource(context, Uri.parse(url), headers)
-                setOnPreparedListener {
-                    onStarted()
-                    it.start()
-                }
-                setOnCompletionListener {
-                    onDone()
-                    stop()
-                }
-                setOnErrorListener { _, what, extra ->
-                    onError(mediaErrorText(what, extra))
-                    stop()
+                        .setUsage(C.USAGE_MEDIA)
+                        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                        .build(),
                     true
+                )
+                .setHandleAudioBecomingNoisy(true)
+                .build()
+            var started = false
+            var finished = false
+            exo.addListener(object : Player.Listener {
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (exo !== player) return
+                    when (playbackState) {
+                        Player.STATE_READY -> {
+                            if (!started) {
+                                started = true
+                                onStarted()
+                            }
+                            exo.play()
+                        }
+                        Player.STATE_ENDED -> {
+                            if (!finished) {
+                                finished = true
+                                onDone()
+                                mainHandler.post { if (exo === player) stop() }
+                            }
+                        }
+                    }
                 }
-                prepareAsync()
-            }
-            player = mp
+
+                override fun onPlayerError(error: PlaybackException) {
+                    if (exo !== player) return
+                    if (!finished) {
+                        finished = true
+                        onError(playerErrorText(error))
+                        mainHandler.post { if (exo === player) stop() }
+                    }
+                }
+            })
+            player = exo
+            exo.setMediaItem(MediaItem.fromUri(Uri.parse(url)))
+            exo.playWhenReady = true
+            exo.prepare()
             true
         } catch (e: Exception) {
             stop()
@@ -61,25 +98,32 @@ class PreviewPlayer(private val context: Context) {
     }
 
     fun progress(): Float {
-        val mp = player ?: return 0f
+        val exo = player ?: return 0f
         return try {
-            val total = mp.duration
-            if (total > 0) (mp.currentPosition.toFloat() / total).coerceIn(0f, 1f) else 0f
+            val total = exo.duration
+            if (total != C.TIME_UNSET && total > 0) {
+                (exo.currentPosition.toFloat() / total).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
         } catch (_: Exception) {
             0f
         }
     }
 
     fun stop() {
-        try {
-            player?.reset()
-        } catch (_: Exception) {
-        }
-        try {
-            player?.release()
-        } catch (_: Exception) {
-        }
+        val exo = player
         player = null
+        if (exo != null) {
+            try {
+                exo.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                exo.release()
+            } catch (_: Exception) {
+            }
+        }
     }
 
     fun release() {
@@ -87,20 +131,15 @@ class PreviewPlayer(private val context: Context) {
     }
 }
 
-private fun mediaErrorText(what: Int, extra: Int): String {
-    val whatName = when (what) {
-        MediaPlayer.MEDIA_ERROR_UNKNOWN -> "MEDIA_ERROR_UNKNOWN"
-        MediaPlayer.MEDIA_ERROR_SERVER_DIED -> "MEDIA_ERROR_SERVER_DIED"
-        else -> "what=$what"
+private fun playerErrorText(error: PlaybackException): String {
+    val code = PlaybackException.getErrorCodeName(error.errorCode)
+    val cause = error.cause
+    if (cause != null && cause !== error) {
+        val cm = cause.message
+        if (!cm.isNullOrBlank()) return "$code ($cm)"
     }
-    val extraName = when (extra) {
-        MediaPlayer.MEDIA_ERROR_IO -> "MEDIA_ERROR_IO"
-        MediaPlayer.MEDIA_ERROR_MALFORMED -> "MEDIA_ERROR_MALFORMED"
-        MediaPlayer.MEDIA_ERROR_UNSUPPORTED -> "MEDIA_ERROR_UNSUPPORTED"
-        MediaPlayer.MEDIA_ERROR_TIMED_OUT -> "MEDIA_ERROR_TIMED_OUT"
-        else -> "extra=$extra"
-    }
-    return "$whatName ($extraName)"
+    val msg = error.message
+    return if (!msg.isNullOrBlank()) "$code: $msg" else code
 }
 
 fun describeErrorText(e: Exception): String {
