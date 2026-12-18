@@ -55,8 +55,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: SongGrab APK
-          body: 'Personal app, built from the latest commit. Any audio: songs, Quran recitations, lectures, podcasts. Tap the .apk file with the short code in its name, that is the newest one.'
+          name: Sonar APK
+          body: 'Sonar personal app, built from the latest commit. Any audio: songs, Quran recitations, lectures, podcasts. Tap the .apk file with the short code in its name, that is the newest one.'
           files: |
             songgrab.apk
             songgrab-${{ steps.sha.outputs.short }}.apk
