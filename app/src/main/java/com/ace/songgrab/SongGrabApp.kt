@@ -20,7 +20,7 @@ class CrashApp : Application() {
     override fun onCreate() {
         super.onCreate()
         ensureNewPipe()
-        installCrashHandler()
+        installCrashHandler(applicationContext)
     }
 }
 
@@ -30,11 +30,11 @@ fun ensureNewPipe() {
     }
 }
 
-private fun installCrashHandler() {
+private fun installCrashHandler(context: Context) {
     val previous = Thread.getDefaultUncaughtExceptionHandler()
     Thread.setDefaultUncaughtExceptionHandler { thread, error ->
         try {
-            File(filesDir, CRASH_FILE).writeText(buildCrashText(error))
+            File(context.filesDir, CRASH_FILE).writeText(buildCrashText(error))
         } catch (_: Throwable) {
         }
         if (previous != null) {
