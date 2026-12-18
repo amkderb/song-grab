@@ -116,6 +116,7 @@ fun SonarScreen(
     val player = remember { SimplePlayer(context) }
     val previewPlayer = remember { PreviewPlayer(context) }
     remember { PlayerFx.load(prefs) }
+    var meterOn by remember { mutableStateOf(prefs.getBoolean("meter_on", false)) }
     val notifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { _ -> }
@@ -163,7 +164,6 @@ fun SonarScreen(
     var previewProgress by remember { mutableStateOf(0f) }
     var previewItem by remember { mutableStateOf<SongResult?>(null) }
     var previewLevel by remember { mutableStateOf(0f) }
-    var meterOn by remember { mutableStateOf(prefs.getBoolean("meter_on", false)) }
     var sleepUntil by remember { mutableStateOf(0L) }
     var sleepLeft by remember { mutableStateOf(0) }
     var lyricsItem by remember { mutableStateOf<SongResult?>(null) }
@@ -263,92 +263,6 @@ fun SonarScreen(
         previewLevel = 0f
     }
 
-    fun refreshFx() {
-        previewPlayer.applySettings()
-        if (meterOn) previewPlayer.setMeter(true)
-        PlayerFx.apply(player.audioSessionId())
-        player.setSpeed(PlayerFx.speed)
-    }
-
-    fun cycleSpeed() {
-        PlayerFx.nextSpeed()
-        PlayerFx.save(prefs)
-        refreshFx()
-    }
-
-    fun pickEq(preset: String) {
-        PlayerFx.eqPreset = preset
-        PlayerFx.save(prefs)
-        refreshFx()
-    }
-
-    fun toggleBoost() {
-        PlayerFx.boost = !PlayerFx.boost
-        PlayerFx.save(prefs)
-        refreshFx()
-    }
-
-    fun toggleMono() {
-        PlayerFx.mono = !PlayerFx.mono
-        PlayerFx.save(prefs)
-        val item = previewItem
-        if (previewKey != null && item != null) {
-            stopPreview()
-            togglePreview(item)
-        } else {
-            PlayerFx.apply(player.audioSessionId())
-        }
-    }
-
-    fun toggleMeter() {
-        if (meterOn) {
-            meterOn = false
-            prefs.edit().putBoolean("meter_on", false).apply()
-            previewPlayer.setMeter(false)
-            previewLevel = 0f
-            return
-        }
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            meterOn = true
-            prefs.edit().putBoolean("meter_on", true).apply()
-            val ok = previewPlayer.setMeter(true)
-            if (!ok) Toast.makeText(context, "Start a preview to see the meter", Toast.LENGTH_SHORT).show()
-        } else {
-            micLauncher.launch(Manifest.permission.RECORD_AUDIO)
-        }
-    }
-
-    fun pickSleep(minutes: Int) {
-        if (minutes <= 0) {
-            sleepUntil = 0L
-            sleepLeft = 0
-        } else {
-            sleepUntil = System.currentTimeMillis() + minutes * 60000L
-        }
-    }
-
-    fun startLyrics(item: SongResult) {
-        lyricsItem = item
-        lyricsText = null
-        lyricsError = null
-        lyricsLoading = true
-        scope.launch {
-            try {
-                val pair = lyricsArtistTitle(item)
-                val text = withContext(Dispatchers.IO) { fetchLyrics(pair.first, pair.second) }
-                lyricsText = text
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                lyricsError = describeErrorText(e)
-            } finally {
-                lyricsLoading = false
-            }
-        }
-    }
-
     fun togglePreview(item: SongResult) {
         val url = item.url
         val same = previewKey == url
@@ -433,6 +347,92 @@ fun SonarScreen(
             } else {
                 playingKey = null
                 Toast.makeText(context, "Cannot play this file", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun refreshFx() {
+        previewPlayer.applySettings()
+        if (meterOn) previewPlayer.setMeter(true)
+        PlayerFx.apply(player.audioSessionId())
+        player.setSpeed(PlayerFx.speed)
+    }
+
+    fun cycleSpeed() {
+        PlayerFx.nextSpeed()
+        PlayerFx.save(prefs)
+        refreshFx()
+    }
+
+    fun pickEq(preset: String) {
+        PlayerFx.eqPreset = preset
+        PlayerFx.save(prefs)
+        refreshFx()
+    }
+
+    fun toggleBoost() {
+        PlayerFx.boost = !PlayerFx.boost
+        PlayerFx.save(prefs)
+        refreshFx()
+    }
+
+    fun toggleMono() {
+        PlayerFx.mono = !PlayerFx.mono
+        PlayerFx.save(prefs)
+        val item = previewItem
+        if (previewKey != null && item != null) {
+            stopPreview()
+            togglePreview(item)
+        } else {
+            PlayerFx.apply(player.audioSessionId())
+        }
+    }
+
+    fun toggleMeter() {
+        if (meterOn) {
+            meterOn = false
+            prefs.edit().putBoolean("meter_on", false).apply()
+            previewPlayer.setMeter(false)
+            previewLevel = 0f
+            return
+        }
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            meterOn = true
+            prefs.edit().putBoolean("meter_on", true).apply()
+            val ok = previewPlayer.setMeter(true)
+            if (!ok) Toast.makeText(context, "Start a preview to see the meter", Toast.LENGTH_SHORT).show()
+        } else {
+            micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    fun pickSleep(minutes: Int) {
+        if (minutes <= 0) {
+            sleepUntil = 0L
+            sleepLeft = 0
+        } else {
+            sleepUntil = System.currentTimeMillis() + minutes * 60000L
+        }
+    }
+
+    fun startLyrics(item: SongResult) {
+        lyricsItem = item
+        lyricsText = null
+        lyricsError = null
+        lyricsLoading = true
+        scope.launch {
+            try {
+                val pair = lyricsArtistTitle(item)
+                val text = withContext(Dispatchers.IO) { fetchLyrics(pair.first, pair.second) }
+                lyricsText = text
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lyricsError = describeErrorText(e)
+            } finally {
+                lyricsLoading = false
             }
         }
     }
