@@ -1,20 +1,30 @@
 package com.ace.songgrab
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.media.audiofx.Visualizer
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.audio.ChannelMixingAudioProcessor
+import androidx.media3.common.audio.ChannelMixingMatrix
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import java.io.IOException
+import kotlin.math.sqrt
 
 data class PreviewRowState(
     val active: Boolean = false,
@@ -27,6 +37,36 @@ data class PreviewRowState(
 class PreviewPlayer(private val context: Context) {
     private var player: ExoPlayer? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var sessionId = 0
+    private var visualizer: Visualizer? = null
+    private var meterOn = false
+    @Volatile
+    private var level = 0f
+
+    @OptIn(UnstableApi::class)
+    private fun monoRenderers(): DefaultRenderersFactory {
+        val mixing = ChannelMixingAudioProcessor()
+        try {
+            mixing.putChannelMixingMatrix(ChannelMixingMatrix.createForConstantPower(1, 1))
+            mixing.putChannelMixingMatrix(ChannelMixingMatrix.createForConstantPower(2, 1))
+            mixing.putChannelMixingMatrix(ChannelMixingMatrix.createForConstantPower(3, 1))
+            mixing.putChannelMixingMatrix(ChannelMixingMatrix.createForConstantPower(4, 1))
+            mixing.putChannelMixingMatrix(ChannelMixingMatrix.createForConstantPower(5, 1))
+            mixing.putChannelMixingMatrix(ChannelMixingMatrix.createForConstantPower(6, 1))
+        } catch (_: Exception) {
+        }
+        return object : DefaultRenderersFactory(context) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioOutputPlaybackParams: Boolean
+            ): AudioSink {
+                return DefaultAudioSink.Builder(context)
+                    .setAudioProcessors(arrayOf(mixing))
+                    .build()
+            }
+        }
+    }
 
     fun play(
         url: String,
@@ -42,7 +82,7 @@ class PreviewPlayer(private val context: Context) {
                 .setAllowCrossProtocolRedirects(true)
                 .setConnectTimeoutMs(20000)
                 .setReadTimeoutMs(30000)
-            val exo = ExoPlayer.Builder(context)
+            val builder = ExoPlayer.Builder(context)
                 .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
                 .setAudioAttributes(
                     AudioAttributes.Builder()
@@ -52,14 +92,26 @@ class PreviewPlayer(private val context: Context) {
                     true
                 )
                 .setHandleAudioBecomingNoisy(true)
-                .build()
+            if (PlayerFx.mono) {
+                builder.setRenderersFactory(monoRenderers())
+            }
+            val exo = builder.build()
+            exo.setPlaybackSpeed(PlayerFx.speed)
             var started = false
             var finished = false
             exo.addListener(object : Player.Listener {
+                override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                    if (exo !== player) return
+                    sessionId = audioSessionId
+                    PlayerFx.apply(audioSessionId)
+                    if (meterOn) startVisualizer(audioSessionId)
+                }
+
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (exo !== player) return
                     when (playbackState) {
                         Player.STATE_READY -> {
+                            if (sessionId > 0) PlayerFx.apply(sessionId)
                             if (!started) {
                                 started = true
                                 onStarted()
@@ -86,6 +138,7 @@ class PreviewPlayer(private val context: Context) {
                 }
             })
             player = exo
+            sessionId = exo.audioSessionId
             exo.setMediaItem(MediaItem.fromUri(Uri.parse(url)))
             exo.playWhenReady = true
             exo.prepare()
@@ -95,6 +148,99 @@ class PreviewPlayer(private val context: Context) {
             onError(describeErrorText(e))
             false
         }
+    }
+
+    fun setSpeed(speed: Float) {
+        try {
+            player?.setPlaybackSpeed(speed)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun reapplyFx() {
+        if (sessionId > 0) PlayerFx.apply(sessionId)
+    }
+
+    fun applySettings() {
+        try {
+            player?.setPlaybackSpeed(PlayerFx.speed)
+        } catch (_: Exception) {
+        }
+        reapplyFx()
+    }
+
+    @SuppressLint("MissingPermission")
+    fun setMeter(enabled: Boolean): Boolean {
+        meterOn = enabled
+        if (!enabled) {
+            stopVisualizer()
+            level = 0f
+            return true
+        }
+        val id = sessionId
+        if (id <= 0) return false
+        startVisualizer(id)
+        return visualizer != null
+    }
+
+    fun meterAvailable(): Boolean {
+        return visualizer != null
+    }
+
+    fun level(): Float = level
+
+    @SuppressLint("MissingPermission")
+    private fun startVisualizer(id: Int) {
+        stopVisualizer()
+        try {
+            val vis = Visualizer(0, id)
+            val size = Visualizer.getCaptureSizeRange()[0]
+            vis.captureSize = size
+            vis.setDataCaptureListener(
+                object : Visualizer.OnDataCaptureListener {
+                    override fun onWaveFormDataCapture(
+                        visualizer: Visualizer?,
+                        waveform: ByteArray?,
+                        samplingRate: Int
+                    ) {
+                        if (waveform == null || waveform.isEmpty()) return
+                        var sum = 0.0
+                        for (b in waveform) {
+                            val v = b.toDouble()
+                            sum += v * v
+                        }
+                        val rms = sqrt(sum / waveform.size) / 128.0
+                        level = (rms.toFloat() * 1.8f).coerceIn(0f, 1f)
+                    }
+
+                    override fun onFftDataCapture(
+                        visualizer: Visualizer?,
+                        fft: ByteArray?,
+                        samplingRate: Int
+                    ) {
+                    }
+                },
+                Visualizer.getMaxCaptureRate(),
+                true,
+                false
+            )
+            vis.enabled = true
+            visualizer = vis
+        } catch (_: Throwable) {
+            visualizer = null
+        }
+    }
+
+    private fun stopVisualizer() {
+        try {
+            visualizer?.enabled = false
+        } catch (_: Exception) {
+        }
+        try {
+            visualizer?.release()
+        } catch (_: Exception) {
+        }
+        visualizer = null
     }
 
     fun progress(): Float {
@@ -114,6 +260,10 @@ class PreviewPlayer(private val context: Context) {
     fun stop() {
         val exo = player
         player = null
+        stopVisualizer()
+        level = 0f
+        sessionId = 0
+        PlayerFx.release()
         if (exo != null) {
             try {
                 exo.stop()
