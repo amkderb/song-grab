@@ -18,6 +18,7 @@ object DownloadHub {
     val controls = mutableStateMapOf<String, DownloadControl>()
     val jobs = mutableStateMapOf<String, Job>()
     var workerRunning: Boolean = false
+    var serviceAlive: Boolean = false
     var history: List<HistoryEntry> by mutableStateOf(emptyList())
 
     fun bind(context: Context) {
@@ -91,11 +92,15 @@ object DownloadHub {
 
     fun cancel(context: Context, entry: QueueEntry) {
         when (entry.status) {
-            QueueStatus.QUEUED -> queue.remove(entry)
+            QueueStatus.QUEUED -> {
+                queue.remove(entry)
+                DownloadService.refresh(context)
+            }
             QueueStatus.DOWNLOADING -> jobs[entry.key]?.cancel()
             QueueStatus.PAUSED -> {
                 entry.ref?.let { deleteRef(context, it) }
                 queue.remove(entry)
+                DownloadService.refresh(context)
             }
             else -> queue.remove(entry)
         }
