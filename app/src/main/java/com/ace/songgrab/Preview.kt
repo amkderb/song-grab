@@ -48,12 +48,8 @@ class PreviewPlayer(private val context: Context) {
     private fun monoRenderers(): DefaultRenderersFactory {
         val mixing = ChannelMixingAudioProcessor()
         try {
-            mixing.putChannelMixingMatrix(ChannelMixingMatrix.createForConstantPower(1, 1))
-            mixing.putChannelMixingMatrix(ChannelMixingMatrix.createForConstantPower(2, 1))
-            mixing.putChannelMixingMatrix(ChannelMixingMatrix.createForConstantPower(3, 1))
-            mixing.putChannelMixingMatrix(ChannelMixingMatrix.createForConstantPower(4, 1))
-            mixing.putChannelMixingMatrix(ChannelMixingMatrix.createForConstantPower(5, 1))
-            mixing.putChannelMixingMatrix(ChannelMixingMatrix.createForConstantPower(6, 1))
+            mixing.putChannelMixingMatrix(ChannelMixingMatrix.createForConstantGain(1, 1))
+            mixing.putChannelMixingMatrix(ChannelMixingMatrix.createForConstantGain(2, 1))
         } catch (_: Exception) {
         }
         return object : DefaultRenderersFactory(context) {
@@ -195,7 +191,7 @@ class PreviewPlayer(private val context: Context) {
     private fun startVisualizer(id: Int) {
         stopVisualizer()
         try {
-            val vis = Visualizer(0, id)
+            val vis = Visualizer(id)
             val size = Visualizer.getCaptureSizeRange()[0]
             vis.captureSize = size
             vis.setDataCaptureListener(
