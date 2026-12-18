@@ -32,7 +32,10 @@ enum class SourceOption(
     YOUTUBE("youtube", "YouTube", "Songs, videos, recitations, lectures and podcasts", 0, true),
     SOUNDCLOUD("soundcloud", "SoundCloud", "Tracks, remixes and mixes", 1, false),
     MEDIACCC("mediaccc", "MediaCCC", "Talks and recordings from media.ccc.de", 2, false),
-    BANDCAMP("bandcamp", "Bandcamp", "Independent music and albums", 4, false)
+    BANDCAMP("bandcamp", "Bandcamp", "Independent music and albums", 4, false),
+    PEERTUBE("peertube", "PeerTube", "Videos and audio from the PeerTube server you pick", -1, false),
+    ARCHIVE("archive", "Internet Archive", "Public domain and archive.org audio", -1, false),
+    JAMENDO("jamendo", "Jamendo", "Creative Commons music (needs a free client id)", -1, false)
 }
 
 private const val SOURCES_PREF = "enabled_sources"
@@ -66,6 +69,8 @@ fun sourceLabelForUrl(url: String): String {
         lower.contains("soundcloud.com") -> "SoundCloud"
         lower.contains("media.ccc.de") -> "MediaCCC"
         lower.contains("bandcamp.com") -> "Bandcamp"
+        lower.contains("archive.org") -> "Internet Archive"
+        lower.contains("jamendo.com") -> "Jamendo"
         else -> ""
     }
 }
@@ -76,6 +81,7 @@ private fun serviceFor(option: SourceOption): StreamingService {
         SourceOption.SOUNDCLOUD -> ServiceList.SoundCloud
         SourceOption.MEDIACCC -> ServiceList.MediaCCC
         SourceOption.BANDCAMP -> ServiceList.Bandcamp
+        else -> ServiceList.YouTube
     }
 }
 
@@ -128,6 +134,21 @@ private data class OneSource(
 
 private fun searchOne(option: SourceOption, query: String, limit: Int): OneSource {
     return try {
+        when (option) {
+            SourceOption.PEERTUBE -> {
+                val items = peertubeSearch(query, limit)
+                return if (items.isEmpty()) OneSource(option, emptyList(), "No PeerTube results") else OneSource(option, items, null)
+            }
+            SourceOption.ARCHIVE -> {
+                val items = archiveSearch(query, limit)
+                return if (items.isEmpty()) OneSource(option, emptyList(), "No Internet Archive results") else OneSource(option, items, null)
+            }
+            SourceOption.JAMENDO -> {
+                val items = jamendoSearch(query, AddOnConfig.jamendoClientId, limit)
+                return if (items.isEmpty()) OneSource(option, emptyList(), "No Jamendo results") else OneSource(option, items, null)
+            }
+            else -> {}
+        }
         val service = serviceFor(option)
         val extractor = service.getSearchExtractor(query)
         extractor.fetchPage()
@@ -217,7 +238,8 @@ internal fun looksLikeLink(text: String): Boolean {
     val hosts = listOf(
         "youtube.com/", "www.youtube.com/", "m.youtube.com/", "music.youtube.com/", "youtu.be/",
         "soundcloud.com/", "www.soundcloud.com/", "m.soundcloud.com/", "on.soundcloud.com/",
-        "bandcamp.com/", "www.bandcamp.com/", "media.ccc.de/"
+        "bandcamp.com/", "www.bandcamp.com/", "media.ccc.de/",
+        "archive.org/", "www.archive.org/", "jamendo.com/", "www.jamendo.com/"
     )
     return hosts.any { t.startsWith(it) }
 }
@@ -228,10 +250,32 @@ private fun linkResults(text: String): SearchOutcome {
     } else {
         "https://${text.trim()}"
     }
+    if (url.contains("archive.org/details/")) {
+        val id = url.substringAfter("/details/").substringBefore("/").substringBefore("?")
+        return SearchOutcome(
+            listOf(
+                SongResult(
+                    url = "https://archive.org/details/$id",
+                    title = id,
+                    uploader = "",
+                    duration = 0L,
+                    kind = "archive",
+                    source = "Internet Archive"
+                )
+            ),
+            "Internet Archive item: $id"
+        )
+    }
+    if (url.contains("jamendo.com/") && (url.contains("/track/") || url.contains("/album/"))) {
+        return SearchOutcome(
+            emptyList(),
+            "Jamendo links work through the Jamendo search add-on, not as direct links. Turn Jamendo on in Add-ons and search the track name."
+        )
+    }
     val service = try {
         NewPipe.getServiceByUrl(url)
     } catch (e: Exception) {
-        throw IOException("Unsupported link. Paste a YouTube, SoundCloud, Bandcamp or MediaCCC link")
+        throw IOException("Unsupported link. Paste a YouTube, SoundCloud, Bandcamp, MediaCCC or archive.org link")
     }
     val option = optionForServiceId(service.serviceId)
     val linkType = try {
@@ -343,15 +387,15 @@ suspend fun searchAll(text: String, enabled: Set<String>): SearchOutcome {
 }
 
 /**
- * Search playlists across the enabled sources. YouTube accepts the "playlists"
- * content filter; other services ignore unknown filters or throw, and their
- * errors are collected into the note like a normal search.
+ * Search playlists across the enabled NewPipe sources. YouTube accepts the
+ * "playlists" content filter; other services ignore unknown filters or throw,
+ * and their errors are collected into the note like a normal search.
  */
 suspend fun searchPlaylists(text: String, enabled: Set<String>): SearchOutcome = coroutineScope {
     ensureNewPipe()
     val query = text.trim()
     if (query.isEmpty()) return@coroutineScope SearchOutcome(emptyList(), "Type something to search playlists")
-    val chosen = SourceOption.values().filter { it.id in enabled }
+    val chosen = SourceOption.values().filter { it.id in enabled && it.serviceId >= 0 }
     val options = if (chosen.isEmpty()) listOf(SourceOption.YOUTUBE) else chosen
     val parts = options.map { option ->
         async(Dispatchers.IO) {
