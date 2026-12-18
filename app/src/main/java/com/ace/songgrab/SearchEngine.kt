@@ -232,13 +232,14 @@ private fun linkResults(text: String): SearchOutcome {
             val info = PlaylistInfo.getInfo(service, url)
             val items = info.relatedItems.orEmpty()
                 .filterIsInstance<StreamInfoItem>()
-                .take(20)
+                .take(100)
                 .map { toSong(it) }
             val err = errorText(info)
             return if (items.isEmpty()) {
                 SearchOutcome(emptyList(), err ?: "No videos in that playlist")
             } else {
-                SearchOutcome(items, null)
+                val note = if (items.size >= 100) "First 100 items of that playlist" else null
+                SearchOutcome(items, note, isCollection = true)
             }
         }
         StreamingService.LinkType.CHANNEL -> {
@@ -253,13 +254,14 @@ private fun linkResults(text: String): SearchOutcome {
             val tabInfo = ChannelTabInfo.getInfo(service, tab)
             val items = tabInfo.relatedItems.orEmpty()
                 .filterIsInstance<StreamInfoItem>()
-                .take(20)
+                .take(100)
                 .map { toSong(it) }
             val err = errorText(tabInfo)
             return if (items.isEmpty()) {
                 SearchOutcome(emptyList(), err ?: "No videos on that channel")
             } else {
-                SearchOutcome(items, null)
+                val note = if (items.size >= 100) "First 100 items of that channel" else null
+                SearchOutcome(items, note, isCollection = true)
             }
         }
         else -> {
@@ -301,7 +303,7 @@ suspend fun searchAll(text: String, enabled: Set<String>): SearchOutcome {
         )
     }
 
-    if (looksLikeLink(query)) {
+    if (text.trim().let { looksLikeLink(it) }) {
         return linkResults(query)
     }
 
