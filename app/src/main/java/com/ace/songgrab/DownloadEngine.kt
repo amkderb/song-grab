@@ -77,7 +77,7 @@ suspend fun downloadItem(
             // A paused signed link can expire; one quiet retry from zero is kinder than failing.
             if (resumeFrom != null && e.message?.contains("403") == true) {
                 if (temp.exists()) temp.delete()
-                downloadToFile(pick.url, temp, pick.suffix, null, control) { pct ->
+                downloadToFile(pick.url, temp, pick.suffix, control, null) { pct ->
                     onUpdate(pct, dlLabel)
                 }
             } else {
@@ -174,13 +174,7 @@ private suspend fun resolvePick(item: SongResult, mode: DownloadMode): StreamPic
 
 private fun pickThumbnailUrl(info: StreamInfo): String? {
     val list = info.thumbnails.orEmpty().filter { it.url.isNotBlank() }
-    if (list.isEmpty()) {
-        return try {
-            info.thumbnailUrl.takeIf { it.isNotBlank() }
-        } catch (_: Exception) {
-            null
-        }
-    }
+    if (list.isEmpty()) return null
     val known = list.filter { it.width > 0 }
     if (known.isEmpty()) return list.first().url
     val under = known.filter { it.width <= 720 }
