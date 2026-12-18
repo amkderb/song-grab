@@ -1,0 +1,324 @@
+package com.ace.songgrab
+
+import android.content.SharedPreferences
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import org.json.JSONObject
+import org.schabi.newpipe.extractor.Info
+import org.schabi.newpipe.extractor.NewPipe
+import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.StreamingService
+import org.schabi.newpipe.extractor.channel.ChannelInfo
+import org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo
+import org.schabi.newpipe.extractor.playlist.PlaylistInfo
+import org.schabi.newpipe.extractor.search.SearchInfo
+import org.schabi.newpipe.extractor.stream.StreamInfo
+import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+
+enum class SourceOption(
+    val id: String,
+    val label: String,
+    val blurb: String,
+    val serviceId: Int,
+    val builtIn: Boolean
+) {
+    YOUTUBE("youtube", "YouTube", "Songs, videos, recitations, lectures and podcasts", 0, true),
+    SOUNDCLOUD("soundcloud", "SoundCloud", "Tracks, remixes and mixes", 1, false),
+    MEDIACCC("mediaccc", "MediaCCC", "Talks and recordings from media.ccc.de", 2, false),
+    BANDCAMP("bandcamp", "Bandcamp", "Independent music and albums", 4, false)
+}
+
+private const val SOURCES_PREF = "enabled_sources"
+
+fun loadEnabledSources(prefs: SharedPreferences): Set<String> {
+    val raw = prefs.getString(SOURCES_PREF, null)
+    val known = SourceOption.values().map { it.id }.toSet()
+    val ids = raw.orEmpty()
+        .split(",")
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && it in known }
+        .toSet()
+    return ids + SourceOption.YOUTUBE.id
+}
+
+fun saveEnabledSources(prefs: SharedPreferences, ids: Set<String>) {
+    val known = SourceOption.values().map { it.id }.toSet()
+    val clean = ids.filter { it in known }.toSet() + SourceOption.YOUTUBE.id
+    prefs.edit().putString(SOURCES_PREF, clean.joinToString(",")).apply()
+}
+
+fun sourceSummary(sources: Set<String>): String {
+    val labels = SourceOption.values().filter { it.id in sources }.map { it.label }
+    return if (labels.isEmpty()) SourceOption.YOUTUBE.label else labels.joinToString(", ")
+}
+
+fun sourceLabelForUrl(url: String): String {
+    val lower = url.lowercase()
+    return when {
+        lower.contains("youtube.com") || lower.contains("youtu.be") -> "YouTube"
+        lower.contains("soundcloud.com") -> "SoundCloud"
+        lower.contains("media.ccc.de") -> "MediaCCC"
+        lower.contains("bandcamp.com") -> "Bandcamp"
+        else -> ""
+    }
+}
+
+private fun serviceFor(option: SourceOption): StreamingService {
+    return when (option) {
+        SourceOption.YOUTUBE -> ServiceList.YouTube
+        SourceOption.SOUNDCLOUD -> ServiceList.SoundCloud
+        SourceOption.MEDIACCC -> ServiceList.MediaCCC
+        SourceOption.BANDCAMP -> ServiceList.Bandcamp
+    }
+}
+
+private fun optionForServiceId(serviceId: Int): SourceOption {
+    return SourceOption.values().firstOrNull { it.serviceId == serviceId } ?: SourceOption.YOUTUBE
+}
+
+private fun errorText(info: Info): String? {
+    val err = info.errors.firstOrNull() ?: return null
+    val msg = err.message
+    return if (!msg.isNullOrBlank()) msg else err.javaClass.simpleName
+}
+
+private fun describeError(e: Exception): String {
+    val msg = e.message
+    val base = if (!msg.isNullOrBlank()) msg else e.javaClass.simpleName
+    val cause = e.cause
+    if (cause != null && cause !== e) {
+        val cm = cause.message
+        if (!cm.isNullOrBlank() && !base.contains(cm)) return "$base ($cm)"
+    }
+    return base
+}
+
+private fun toSong(item: StreamInfoItem): SongResult {
+    return SongResult(
+        url = item.url,
+        title = item.name ?: "Untitled",
+        uploader = item.uploaderName ?: "",
+        duration = item.duration
+    )
+}
+
+private data class OneSource(
+    val option: SourceOption,
+    val items: List<SongResult>,
+    val error: String?
+)
+
+private fun searchOne(option: SourceOption, query: String, limit: Int): OneSource {
+    return try {
+        val service = serviceFor(option)
+        val extractor = service.getSearchExtractor(query)
+        extractor.fetchPage()
+        val info = SearchInfo.getInfo(extractor)
+        val err = errorText(info)
+        val items = info.relatedItems.orEmpty()
+            .filterIsInstance<StreamInfoItem>()
+            .take(limit)
+            .map { toSong(it) }
+        if (items.isEmpty()) {
+            OneSource(option, emptyList(), err)
+        } else {
+            OneSource(option, items, null)
+        }
+    } catch (e: Exception) {
+        OneSource(option, emptyList(), describeError(e))
+    }
+}
+
+private suspend fun searchSources(
+    query: String,
+    enabled: Set<String>,
+    perSource: Int
+): List<OneSource> = coroutineScope {
+    val chosen = SourceOption.values().filter { it.id in enabled }
+    val options = if (chosen.isEmpty()) listOf(SourceOption.YOUTUBE) else chosen
+    options.map { option ->
+        async(Dispatchers.IO) { searchOne(option, query, perSource) }
+    }.awaitAll()
+}
+
+private fun mergeInterleaved(results: List<OneSource>, total: Int): List<SongResult> {
+    val lists = results.map { it.items }
+    val merged = ArrayList<SongResult>()
+    var index = 0
+    while (merged.size < total) {
+        var addedAny = false
+        for (list in lists) {
+            if (index < list.size) {
+                if (merged.size >= total) break
+                merged.add(list[index])
+                addedAny = true
+            }
+        }
+        if (!addedAny) break
+        index++
+    }
+    return merged
+}
+
+private fun isSpotifyText(text: String): Boolean {
+    val t = text.trim().lowercase()
+    return t.startsWith("spotify:") || t.contains("spotify.com/")
+}
+
+private fun toSpotifyUrl(text: String): String {
+    val t = text.trim()
+    if (t.startsWith("spotify:", ignoreCase = true)) {
+        val parts = t.split(":")
+        if (parts.size >= 3) {
+            return "https://open.spotify.com/${parts[1]}/${parts[2]}"
+        }
+    }
+    return if (t.startsWith("http://") || t.startsWith("https://")) t else "https://$t"
+}
+
+private fun spotifyTrackTitle(trackUrl: String): String? {
+    val endpoint = "https://open.spotify.com/oembed?url=" +
+        URLEncoder.encode(trackUrl, "UTF-8")
+    val conn = URL(endpoint).openConnection() as HttpURLConnection
+    conn.connectTimeout = 15000
+    conn.readTimeout = 15000
+    conn.setRequestProperty("User-Agent", NetDownloader.USER_AGENT)
+    try {
+        if (conn.responseCode !in 200..299) return null
+        val body = conn.inputStream.bufferedReader().use { it.readText() }
+        return JSONObject(body).optString("title").takeIf { it.isNotBlank() }
+    } finally {
+        conn.disconnect()
+    }
+}
+
+private fun looksLikeLink(text: String): Boolean {
+    val t = text.trim().lowercase()
+    if (t.startsWith("http://") || t.startsWith("https://")) return true
+    if (t.contains(" ")) return false
+    val hosts = listOf(
+        "youtube.com/", "www.youtube.com/", "m.youtube.com/", "music.youtube.com/", "youtu.be/",
+        "soundcloud.com/", "www.soundcloud.com/", "m.soundcloud.com/", "on.soundcloud.com/",
+        "bandcamp.com/", "www.bandcamp.com/", "media.ccc.de/"
+    )
+    return hosts.any { t.startsWith(it) }
+}
+
+private fun linkResults(text: String): SearchOutcome {
+    val url = if (text.startsWith("http://", true) || text.startsWith("https://", true)) {
+        text.trim()
+    } else {
+        "https://${text.trim()}"
+    }
+    val service = try {
+        NewPipe.getServiceByUrl(url)
+    } catch (e: Exception) {
+        throw IOException("Unsupported link. Paste a YouTube, SoundCloud, Bandcamp or MediaCCC link")
+    }
+    val option = optionForServiceId(service.serviceId)
+    val linkType = try {
+        service.getLinkTypeByUrl(url)
+    } catch (e: Exception) {
+        StreamingService.LinkType.NONE
+    }
+    when (linkType) {
+        StreamingService.LinkType.PLAYLIST -> {
+            val info = PlaylistInfo.getInfo(service, url)
+            val items = info.relatedItems.orEmpty()
+                .filterIsInstance<StreamInfoItem>()
+                .take(20)
+                .map { toSong(it) }
+            val err = errorText(info)
+            return if (items.isEmpty()) {
+                SearchOutcome(emptyList(), err ?: "No videos in that playlist")
+            } else {
+                SearchOutcome(items, null)
+            }
+        }
+        StreamingService.LinkType.CHANNEL -> {
+            val channel = ChannelInfo.getInfo(service, url)
+            val tabs = channel.tabs
+            val tab = tabs.firstOrNull { t ->
+                t.contentFilters.any { it.contains("video", ignoreCase = true) }
+            } ?: tabs.firstOrNull()
+            if (tab == null) {
+                return SearchOutcome(emptyList(), "No videos on that channel")
+            }
+            val tabInfo = ChannelTabInfo.getInfo(service, tab)
+            val items = tabInfo.relatedItems.orEmpty()
+                .filterIsInstance<StreamInfoItem>()
+                .take(20)
+                .map { toSong(it) }
+            val err = errorText(tabInfo)
+            return if (items.isEmpty()) {
+                SearchOutcome(emptyList(), err ?: "No videos on that channel")
+            } else {
+                SearchOutcome(items, null)
+            }
+        }
+        else -> {
+            val info = StreamInfo.getInfo(service, url)
+            val item = SongResult(
+                url = info.url,
+                title = info.name ?: "Untitled",
+                uploader = info.uploaderName ?: "",
+                duration = info.duration
+            )
+            return SearchOutcome(listOf(item), null)
+        }
+    }
+}
+
+suspend fun searchAll(text: String, enabled: Set<String>): SearchOutcome {
+    ensureNewPipe()
+    val query = text.trim()
+    if (query.isEmpty()) return SearchOutcome(emptyList(), "Type a song name or paste a link")
+
+    if (isSpotifyText(query)) {
+        val url = toSpotifyUrl(query)
+        val title = try {
+            spotifyTrackTitle(url)
+        } catch (e: Exception) {
+            throw IOException("Could not read that Spotify link: ${describeError(e)}")
+        } ?: throw IOException("Could not read that Spotify link")
+        val one = searchOne(SourceOption.YOUTUBE, title, 20)
+        if (one.items.isEmpty()) {
+            val reason = one.error ?: "No results found"
+            return SearchOutcome(
+                emptyList(),
+                "Spotify link gave \"$title\" but YouTube returned: $reason"
+            )
+        }
+        return SearchOutcome(
+            one.items,
+            "Spotify link: searched YouTube for \"$title\" (Spotify audio can't be downloaded)"
+        )
+    }
+
+    if (looksLikeLink(query)) {
+        return linkResults(query)
+    }
+
+    val perSourceResults = searchSources(query, enabled, 20)
+    val merged = mergeInterleaved(perSourceResults, 20)
+    val failures = perSourceResults.mapNotNull { r ->
+        if (r.error != null) {
+            if (perSourceResults.size == 1) r.error else "${r.option.label}: ${r.error}"
+        } else {
+            null
+        }
+    }
+    val note = when {
+        merged.isEmpty() && failures.isNotEmpty() -> failures.joinToString("\n")
+        merged.isEmpty() -> "No results found"
+        failures.isNotEmpty() -> "Some sources failed: ${failures.joinToString(" · ")}"
+        else -> null
+    }
+    return SearchOutcome(merged, note)
+}
