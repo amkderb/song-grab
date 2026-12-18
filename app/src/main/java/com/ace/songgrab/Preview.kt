@@ -12,6 +12,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.ChannelMixingAudioProcessor
 import androidx.media3.common.audio.ChannelMixingMatrix
 import androidx.media3.common.util.UnstableApi
@@ -61,8 +62,9 @@ class PreviewPlayer(private val context: Context) {
                 enableFloatOutput: Boolean,
                 enableAudioOutputPlaybackParams: Boolean
             ): AudioSink {
+                val processors: Array<AudioProcessor> = arrayOf(mixing)
                 return DefaultAudioSink.Builder(context)
-                    .setAudioProcessors(arrayOf(mixing))
+                    .setAudioProcessors(processors)
                     .build()
             }
         }
