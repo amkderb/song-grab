@@ -1,6 +1,7 @@
 package com.ace.songgrab
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -20,14 +21,20 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
-private fun SonarScreen(onOpenSettings: () -> Unit, folderUri: String?) {
+fun SonarScreen(onOpenSettings: () -> Unit, folderUri: String?) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("songgrab", Context.MODE_PRIVATE) }
     val scope = rememberCoroutineScope()
@@ -41,7 +48,7 @@ private fun SonarScreen(onOpenSettings: () -> Unit, folderUri: String?) {
     val activeJobs = remember { mutableStateMapOf<String, Job>() }
     val activeControls = remember { mutableStateMapOf<String, DownloadControl>() }
     var workerRunning by remember { mutableStateOf(false) }
-    var history by remember { mutableStateOf(loadHistory(prefs)) }
+    var history by remember { mutableStateOf(readHistory(prefs)) }
     var playingKey by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<SongResult>>(emptyList()) }
@@ -76,7 +83,7 @@ private fun SonarScreen(onOpenSettings: () -> Unit, folderUri: String?) {
             size = saved.size
         )
         history = (listOf(item) + history).take(200)
-        saveHistory(prefs, history)
+        writeHistory(prefs, history)
         Toast.makeText(context, "Saved: ${saved.name}", Toast.LENGTH_LONG).show()
     }
 
@@ -581,7 +588,7 @@ private fun ResultRow(
                 )
                 val meta = buildString {
                     if (item.uploader.isNotBlank()) append(item.uploader)
-                    val dur = formatDuration(item.duration)
+                    val dur = fmtDuration(item.duration)
                     if (dur.isNotEmpty()) {
                         if (isNotEmpty()) append(" · ")
                         append(dur)
@@ -644,7 +651,7 @@ private fun HistoryRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    "${entry.path} · ${formatDate(entry.date)} · ${formatSize(entry.size)}",
+                    "${entry.path} · ${fmtDate(entry.date)} · ${fmtSize(entry.size)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
@@ -660,5 +667,65 @@ private fun HistoryRow(
                 Text(if (isPlaying) "Stop" else "Play")
             }
         }
+    }
+}
+
+
+private fun readHistory(prefs: android.content.SharedPreferences): List<HistoryEntry> {
+    val raw = prefs.getString("history", null) ?: return emptyList()
+    return try {
+        val array = JSONArray(raw)
+        (0 until array.length()).map { index ->
+            val obj = array.getJSONObject(index)
+            HistoryEntry(
+                title = obj.optString("title"),
+                path = obj.optString("path"),
+                ref = obj.optString("ref"),
+                date = obj.optLong("date"),
+                size = obj.optLong("size")
+            )
+        }
+    } catch (e: Exception) {
+        emptyList()
+    }
+}
+
+private fun writeHistory(prefs: android.content.SharedPreferences, list: List<HistoryEntry>) {
+    val array = JSONArray()
+    for (entry in list) {
+        array.put(
+            JSONObject().apply {
+                put("title", entry.title)
+                put("path", entry.path)
+                put("ref", entry.ref)
+                put("date", entry.date)
+                put("size", entry.size)
+            }
+        )
+    }
+    prefs.edit().putString("history", array.toString()).apply()
+}
+
+private fun fmtDate(millis: Long): String {
+    return SimpleDateFormat("d MMM yyyy, HH:mm", Locale.getDefault()).format(Date(millis))
+}
+
+private fun fmtSize(bytes: Long): String {
+    if (bytes <= 0) return "0 KB"
+    if (bytes >= 1024 * 1024) {
+        return String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+    }
+    return String.format(Locale.US, "%d KB", bytes / 1024)
+}
+
+private fun fmtDuration(seconds: Long): String {
+    if (seconds <= 0) return ""
+    val h = seconds / 3600
+    val m = (seconds % 3600) / 60
+    val s = seconds % 60
+    return if (h > 0) {
+        String.format(Locale.US, "%d:%02d:%02d", h, m, s)
+    } else {
+        String.format(Locale.US, "%d:%02d", m, s)
     }
 }
