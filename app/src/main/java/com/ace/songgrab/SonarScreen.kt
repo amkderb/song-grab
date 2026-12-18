@@ -88,14 +88,17 @@ private data class ResultRowState(
     val selected: Boolean,
     val queuedStatus: QueueStatus?,
     val preview: PreviewRowState,
-    val compact: Boolean
+    val compact: Boolean,
+    val level: Float,
+    val meterOn: Boolean
 )
 
 private class ResultRowActions(
     val onToggle: () -> Unit,
     val onPreview: () -> Unit,
     val onDownload: () -> Unit,
-    val onShare: () -> Unit
+    val onShare: () -> Unit,
+    val onLyrics: () -> Unit
 )
 
 @Composable
@@ -112,9 +115,24 @@ fun SonarScreen(
     val clipboard = LocalClipboardManager.current
     val player = remember { SimplePlayer(context) }
     val previewPlayer = remember { PreviewPlayer(context) }
+    remember { PlayerFx.load(prefs) }
+    var meterOn by remember { mutableStateOf(prefs.getBoolean("meter_on", false)) }
     val notifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { _ -> }
+    val micLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            meterOn = true
+            prefs.edit().putBoolean("meter_on", true).apply()
+            val ok = previewPlayer.setMeter(true)
+            if (!ok) Toast.makeText(context, "Start a preview to see the meter", Toast.LENGTH_SHORT).show()
+        } else {
+            meterOn = false
+            Toast.makeText(context, "Mic permission is needed for the level meter", Toast.LENGTH_SHORT).show()
+        }
+    }
     DisposableEffect(Unit) {
         onDispose {
             player.release()
@@ -145,10 +163,44 @@ fun SonarScreen(
     var previewError by remember { mutableStateOf<String?>(null) }
     var previewProgress by remember { mutableStateOf(0f) }
     var previewItem by remember { mutableStateOf<SongResult?>(null) }
+    var previewLevel by remember { mutableStateOf(0f) }
+    var sleepUntil by remember { mutableStateOf(0L) }
+    var sleepLeft by remember { mutableStateOf(0) }
+    var lyricsItem by remember { mutableStateOf<SongResult?>(null) }
+    var lyricsText by remember { mutableStateOf<String?>(null) }
+    var lyricsLoading by remember { mutableStateOf(false) }
+    var lyricsError by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(previewKey, previewPlaying) {
         while (previewKey != null && previewPlaying) {
             previewProgress = previewPlayer.progress()
-            delay(400)
+            previewLevel = previewPlayer.level()
+            delay(350)
+        }
+    }
+    LaunchedEffect(sleepUntil) {
+        if (sleepUntil <= 0L) {
+            sleepLeft = 0
+            return@LaunchedEffect
+        }
+        while (true) {
+            val left = ((sleepUntil - System.currentTimeMillis()) / 1000L).toInt()
+            sleepLeft = left.coerceAtLeast(0)
+            if (left <= 0) {
+                if (previewKey != null) {
+                    previewPlayer.stop()
+                    previewKey = null
+                    previewItem = null
+                    previewLoading = false
+                    previewPlaying = false
+                    previewError = null
+                    previewProgress = 0f
+                }
+                player.stop()
+                playingKey = null
+                sleepUntil = 0L
+                break
+            }
+            delay(500)
         }
     }
     var query by remember { mutableStateOf("") }
@@ -176,6 +228,17 @@ fun SonarScreen(
         }
     }
     val folderLabel = folderLabelFor(context, folderUri)
+    val shownResults = remember(results, filterKind, searchMode, query, isCollection) {
+        filterResults(results, filterKind, searchMode, query, isCollection)
+    }
+    val sortedHistory = remember(history, historySort) {
+        when (historySort) {
+            "largest" -> history.sortedByDescending { it.size }
+            "source" -> history.sortedWith(compareBy({ entrySource(it).lowercase() }, { -it.date }))
+            else -> history.sortedByDescending { it.date }
+        }
+    }
+    val favorites = remember(history) { favoriteEntries(history) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -197,6 +260,7 @@ fun SonarScreen(
         previewPlaying = false
         previewError = null
         previewProgress = 0f
+        previewLevel = 0f
     }
 
     fun togglePreview(item: SongResult) {
@@ -223,10 +287,25 @@ fun SonarScreen(
                         if (previewKey == url) {
                             previewLoading = false
                             previewPlaying = true
+                            previewPlayer.setSpeed(PlayerFx.speed)
+                            if (meterOn) previewPlayer.setMeter(true)
                         }
                     },
                     onDone = {
-                        if (previewKey == url) stopPreview()
+                        if (previewKey == url) {
+                            val list = shownResults
+                            val idx = list.indexOfFirst { it.url == url }
+                            val next = if (settings.autoPlayNext && idx >= 0 && idx + 1 < list.size) {
+                                list[idx + 1]
+                            } else {
+                                null
+                            }
+                            if (next != null) {
+                                togglePreview(next)
+                            } else {
+                                stopPreview()
+                            }
+                        }
                     },
                     onError = { msg ->
                         if (previewKey == url) {
@@ -263,9 +342,97 @@ fun SonarScreen(
             if (ok) {
                 playingKey = key
                 nowPlayingTitle = title
+                player.setSpeed(PlayerFx.speed)
+                PlayerFx.apply(player.audioSessionId())
             } else {
                 playingKey = null
                 Toast.makeText(context, "Cannot play this file", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun refreshFx() {
+        previewPlayer.applySettings()
+        if (meterOn) previewPlayer.setMeter(true)
+        PlayerFx.apply(player.audioSessionId())
+        player.setSpeed(PlayerFx.speed)
+    }
+
+    fun cycleSpeed() {
+        PlayerFx.nextSpeed()
+        PlayerFx.save(prefs)
+        refreshFx()
+    }
+
+    fun pickEq(preset: String) {
+        PlayerFx.eqPreset = preset
+        PlayerFx.save(prefs)
+        refreshFx()
+    }
+
+    fun toggleBoost() {
+        PlayerFx.boost = !PlayerFx.boost
+        PlayerFx.save(prefs)
+        refreshFx()
+    }
+
+    fun toggleMono() {
+        PlayerFx.mono = !PlayerFx.mono
+        PlayerFx.save(prefs)
+        val item = previewItem
+        if (previewKey != null && item != null) {
+            stopPreview()
+            togglePreview(item)
+        } else {
+            PlayerFx.apply(player.audioSessionId())
+        }
+    }
+
+    fun toggleMeter() {
+        if (meterOn) {
+            meterOn = false
+            prefs.edit().putBoolean("meter_on", false).apply()
+            previewPlayer.setMeter(false)
+            previewLevel = 0f
+            return
+        }
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            meterOn = true
+            prefs.edit().putBoolean("meter_on", true).apply()
+            val ok = previewPlayer.setMeter(true)
+            if (!ok) Toast.makeText(context, "Start a preview to see the meter", Toast.LENGTH_SHORT).show()
+        } else {
+            micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    fun pickSleep(minutes: Int) {
+        if (minutes <= 0) {
+            sleepUntil = 0L
+            sleepLeft = 0
+        } else {
+            sleepUntil = System.currentTimeMillis() + minutes * 60000L
+        }
+    }
+
+    fun startLyrics(item: SongResult) {
+        lyricsItem = item
+        lyricsText = null
+        lyricsError = null
+        lyricsLoading = true
+        scope.launch {
+            try {
+                val pair = lyricsArtistTitle(item)
+                val text = withContext(Dispatchers.IO) { fetchLyrics(pair.first, pair.second) }
+                lyricsText = text
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lyricsError = describeErrorText(e)
+            } finally {
+                lyricsLoading = false
             }
         }
     }
@@ -361,18 +528,6 @@ fun SonarScreen(
             onInitialQueryUsed()
         }
     }
-
-    val shownResults = remember(results, filterKind, searchMode, query, isCollection) {
-        filterResults(results, filterKind, searchMode, query, isCollection)
-    }
-    val sortedHistory = remember(history, historySort) {
-        when (historySort) {
-            "largest" -> history.sortedByDescending { it.size }
-            "source" -> history.sortedWith(compareBy({ entrySource(it).lowercase() }, { -it.date }))
-            else -> history.sortedByDescending { it.date }
-        }
-    }
-    val favorites = remember(history) { favoriteEntries(history) }
 
     Column(
         modifier = Modifier
@@ -684,7 +839,9 @@ fun SonarScreen(
                                         error = if (previewActive) previewError else null,
                                         progress = if (previewActive) previewProgress else 0f
                                     ),
-                                    compact = settings.compactList
+                                    compact = settings.compactList,
+                                    level = if (previewActive) previewLevel else 0f,
+                                    meterOn = meterOn
                                 ),
                                 actions = ResultRowActions(
                                     onToggle = {
@@ -710,7 +867,8 @@ fun SonarScreen(
                                             choiceItem = item
                                         }
                                     },
-                                    onShare = { shareText(context, item.url) }
+                                    onShare = { shareText(context, item.url) },
+                                    onLyrics = { startLyrics(item) }
                                 )
                             )
                         }
@@ -726,19 +884,36 @@ fun SonarScreen(
             null
         }
         if (previewKey != null || playingKey != null) {
-            MiniPlayerBar(
-                title = activePreview?.title ?: activeQueue?.song?.title ?: nowPlayingTitle,
-                subtitle = if (previewKey != null) "Preview" else "Playing",
-                progress = if (previewKey != null) previewProgress else 1f,
-                isPreview = previewKey != null,
-                onStop = {
-                    if (previewKey != null) {
-                        stopPreview()
-                    } else {
-                        player.stop()
-                        playingKey = null
-                    }
-                }
+            PlayerBar(
+                state = PlayerBarState(
+                    title = activePreview?.title ?: activeQueue?.song?.title ?: nowPlayingTitle,
+                    subtitle = if (previewKey != null) "Preview" else "Playing",
+                    isPreview = previewKey != null,
+                    progress = if (previewKey != null) previewProgress else 1f,
+                    speed = PlayerFx.speed,
+                    eqPreset = PlayerFx.eqPreset,
+                    boost = PlayerFx.boost,
+                    mono = PlayerFx.mono,
+                    sleepLeftSec = sleepLeft,
+                    meterOn = meterOn,
+                    level = previewLevel
+                ),
+                actions = PlayerBarActions(
+                    onStop = {
+                        if (previewKey != null) {
+                            stopPreview()
+                        } else {
+                            player.stop()
+                            playingKey = null
+                        }
+                    },
+                    onCycleSpeed = { cycleSpeed() },
+                    onPickEq = { preset -> pickEq(preset) },
+                    onToggleBoost = { toggleBoost() },
+                    onToggleMono = { toggleMono() },
+                    onPickSleep = { minutes -> pickSleep(minutes) },
+                    onToggleMeter = { toggleMeter() }
+                )
             )
         }
 
@@ -786,6 +961,17 @@ fun SonarScreen(
                     Text("Cancel")
                 }
             }
+        )
+    }
+
+    lyricsItem?.let { item ->
+        LyricsDialog(
+            title = "${item.title} · lyrics",
+            lyrics = lyricsText,
+            loading = lyricsLoading,
+            error = lyricsError,
+            onRetry = { startLyrics(item) },
+            onDismiss = { lyricsItem = null }
         )
     }
 
@@ -1123,55 +1309,6 @@ private fun PreviewHistoryRow(item: SongResult, onPlay: () -> Unit) {
 }
 
 @Composable
-private fun MiniPlayerBar(
-    title: String,
-    subtitle: String,
-    progress: Float,
-    isPreview: Boolean,
-    onStop: () -> Unit
-) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 4.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        title.ifBlank { "Playing" },
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        subtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                TextButton(
-                    onClick = onStop,
-                    modifier = Modifier.height(34.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp)
-                ) {
-                    Text("Stop")
-                }
-            }
-            if (isPreview) {
-                LinearProgressIndicator(
-                    progress = { progress.coerceIn(0f, 1f) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(3.dp)
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun DownloadChoiceDialog(
     item: SongResult,
     onPick: (DownloadOptions) -> Unit,
@@ -1468,109 +1605,129 @@ private fun ResultRow(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
-        Row(
-            modifier = Modifier.padding(if (state.compact) 5.dp else 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Checkbox(checked = state.selected, onCheckedChange = { actions.onToggle() })
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    item.title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = if (state.compact) 1 else 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                val meta = buildString {
-                    val source = item.source.ifBlank { sourceLabelForUrl(item.url) }
-                    if (source.isNotBlank()) append(source)
-                    if (item.uploader.isNotBlank()) {
-                        if (isNotEmpty()) append(" · ")
-                        append(item.uploader)
-                    }
-                    val dur = formatDuration(item.duration)
-                    if (dur.isNotEmpty()) {
-                        if (isNotEmpty()) append(" · ")
-                        append(dur)
-                    }
-                    if (item.kind == "playlist") {
-                        if (isNotEmpty()) append(" · ")
-                        append("playlist")
-                    }
-                }
-                if (meta.isNotEmpty()) {
+        Column(modifier = Modifier.padding(if (state.compact) 5.dp else 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = state.selected, onCheckedChange = { actions.onToggle() })
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        meta,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        item.title,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = if (state.compact) 1 else 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                }
-                if (preview.active) {
-                    Spacer(Modifier.height(4.dp))
-                    when {
-                        preview.loading || preview.playing -> {
-                            if (preview.playing) {
-                                LinearProgressIndicator(
-                                    progress = { preview.progress },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(3.dp)
-                                )
-                            } else {
-                                LinearProgressIndicator(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(3.dp)
+                    val meta = buildString {
+                        val source = item.source.ifBlank { sourceLabelForUrl(item.url) }
+                        if (source.isNotBlank()) append(source)
+                        if (item.uploader.isNotBlank()) {
+                            if (isNotEmpty()) append(" · ")
+                            append(item.uploader)
+                        }
+                        val dur = formatDuration(item.duration)
+                        if (dur.isNotEmpty()) {
+                            if (isNotEmpty()) append(" · ")
+                            append(dur)
+                        }
+                        if (item.kind == "playlist") {
+                            if (isNotEmpty()) append(" · ")
+                            append("playlist")
+                        }
+                    }
+                    if (meta.isNotEmpty()) {
+                        Text(
+                            meta,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (preview.active) {
+                        Spacer(Modifier.height(4.dp))
+                        when {
+                            preview.loading || preview.playing -> {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (preview.playing && state.meterOn) {
+                                        LevelBars(level = state.level, active = true)
+                                        Spacer(Modifier.width(6.dp))
+                                    }
+                                    if (preview.playing) {
+                                        LinearProgressIndicator(
+                                            progress = { preview.progress },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(3.dp)
+                                        )
+                                    } else {
+                                        LinearProgressIndicator(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(3.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            preview.error != null -> {
+                                Text(
+                                    "Preview failed: ${preview.error}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    maxLines = 4,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
-                        preview.error != null -> {
-                            Text(
-                                "Preview failed: ${preview.error}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error,
-                                maxLines = 4,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
                     }
                 }
             }
-            Spacer(Modifier.width(4.dp))
-            TextButton(
-                onClick = actions.onPreview,
-                modifier = Modifier.height(34.dp),
-                contentPadding = PaddingValues(horizontal = 6.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(if (preview.loading || preview.playing) "Stop" else "Play")
-            }
-            TextButton(
-                onClick = actions.onShare,
-                modifier = Modifier.height(34.dp),
-                contentPadding = PaddingValues(horizontal = 6.dp)
-            ) {
-                Text("Share")
-            }
-            val label = when {
-                item.kind == "playlist" -> "Open"
-                state.queuedStatus == QueueStatus.QUEUED -> "Queued"
-                state.queuedStatus == QueueStatus.DOWNLOADING -> "Downloading"
-                state.queuedStatus == QueueStatus.PAUSED -> "Paused"
-                state.queuedStatus == QueueStatus.DONE -> "Downloaded"
-                state.queuedStatus == QueueStatus.FAILED -> "Retry"
-                else -> "Download"
-            }
-            val blocked = state.queuedStatus == QueueStatus.QUEUED ||
-                state.queuedStatus == QueueStatus.DOWNLOADING ||
-                state.queuedStatus == QueueStatus.PAUSED
-            Button(
-                onClick = actions.onDownload,
-                enabled = !blocked,
-                modifier = Modifier.height(34.dp),
-                contentPadding = PaddingValues(horizontal = 8.dp)
-            ) {
-                Text(label)
+                TextButton(
+                    onClick = actions.onPreview,
+                    modifier = Modifier.height(34.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp)
+                ) {
+                    Text(if (preview.loading || preview.playing) "Stop" else "Play")
+                }
+                TextButton(
+                    onClick = actions.onShare,
+                    modifier = Modifier.height(34.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp)
+                ) {
+                    Text("Share")
+                }
+                if (item.kind != "playlist") {
+                    TextButton(
+                        onClick = actions.onLyrics,
+                        modifier = Modifier.height(34.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp)
+                    ) {
+                        Text("Lyrics")
+                    }
+                }
+                val label = when {
+                    item.kind == "playlist" -> "Open"
+                    state.queuedStatus == QueueStatus.QUEUED -> "Queued"
+                    state.queuedStatus == QueueStatus.DOWNLOADING -> "Downloading"
+                    state.queuedStatus == QueueStatus.PAUSED -> "Paused"
+                    state.queuedStatus == QueueStatus.DONE -> "Downloaded"
+                    state.queuedStatus == QueueStatus.FAILED -> "Retry"
+                    else -> "Download"
+                }
+                val blocked = state.queuedStatus == QueueStatus.QUEUED ||
+                    state.queuedStatus == QueueStatus.DOWNLOADING ||
+                    state.queuedStatus == QueueStatus.PAUSED
+                Button(
+                    onClick = actions.onDownload,
+                    enabled = !blocked,
+                    modifier = Modifier.height(34.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp)
+                ) {
+                    Text(label)
+                }
             }
         }
     }
