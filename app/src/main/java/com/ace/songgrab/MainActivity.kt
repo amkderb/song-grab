@@ -1,109 +1,46 @@
 package com.ace.songgrab
 
-import android.Manifest
-import android.content.ContentValues
 import android.content.Context
 import android.content.SharedPreferences
-import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.media.MediaPlayer
-import android.media.MediaScannerConnection
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
-import android.os.Environment
-import android.provider.MediaStore
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ColorScheme
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import org.schabi.newpipe.extractor.MediaFormat
-import org.schabi.newpipe.extractor.NewPipe
-import org.schabi.newpipe.extractor.ServiceList
-import org.schabi.newpipe.extractor.StreamingService
-import org.schabi.newpipe.extractor.channel.ChannelInfo
-import org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo
-import org.schabi.newpipe.extractor.playlist.PlaylistInfo
-import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.StreamInfo
-import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import org.schabi.newpipe.extractor.stream.VideoStream
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
-import java.io.InputStream
-import java.io.OutputStream
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
-import kotlin.coroutines.coroutineContext
 
 data class AppSettings(
     val theme: String = "dark",
@@ -118,14 +55,20 @@ data class SongResult(
     val url: String,
     val title: String,
     val uploader: String,
-    val duration: Long
+    val duration: Long,
+    val direct: Boolean = false,
+    val ext: String? = null,
+    val mime: String? = null
 )
+
+enum class DownloadMode { AUDIO, VIDEO }
 
 enum class QueueStatus { QUEUED, DOWNLOADING, PAUSED, DONE, FAILED, CANCELLED }
 
 data class QueueEntry(
     val key: String,
     val song: SongResult,
+    val mode: DownloadMode = DownloadMode.AUDIO,
     val status: QueueStatus = QueueStatus.QUEUED,
     val progress: Float = 0f,
     val message: String? = null,
@@ -148,7 +91,8 @@ data class SavedFile(
     val name: String,
     val ref: String,
     val path: String,
-    val size: Long
+    val size: Long,
+    val note: String? = null
 )
 
 data class PartialDownload(
@@ -173,7 +117,8 @@ class DownloadControl {
 
 data class SearchOutcome(
     val items: List<SongResult>,
-    val note: String?
+    val note: String?,
+    val isCollection: Boolean = false
 )
 
 class MainActivity : ComponentActivity() {
@@ -367,7 +312,7 @@ class SimplePlayer(private val context: Context) {
     }
 }
 
-private fun loadHistory(prefs: SharedPreferences): List<HistoryEntry> {
+fun loadHistoryList(prefs: SharedPreferences): List<HistoryEntry> {
     val raw = prefs.getString("history", null) ?: return emptyList()
     return try {
         val array = JSONArray(raw)
@@ -386,7 +331,7 @@ private fun loadHistory(prefs: SharedPreferences): List<HistoryEntry> {
     }
 }
 
-private fun saveHistory(prefs: SharedPreferences, list: List<HistoryEntry>) {
+fun saveHistoryList(prefs: SharedPreferences, list: List<HistoryEntry>) {
     val array = JSONArray()
     for (entry in list) {
         array.put(
@@ -402,18 +347,6 @@ private fun saveHistory(prefs: SharedPreferences, list: List<HistoryEntry>) {
     prefs.edit().putString("history", array.toString()).apply()
 }
 
-private fun formatDate(millis: Long): String {
-    return SimpleDateFormat("d MMM yyyy, HH:mm", Locale.getDefault()).format(Date(millis))
-}
-
-private fun formatSize(bytes: Long): String {
-    if (bytes <= 0) return "0 KB"
-    if (bytes >= 1024 * 1024) {
-        return String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
-    }
-    return String.format(Locale.US, "%d KB", bytes / 1024)
-}
-
 fun folderLabelFor(context: Context, uriString: String?): String {
     if (uriString.isNullOrBlank()) return "Downloads/songgrab"
     return try {
@@ -424,7 +357,7 @@ fun folderLabelFor(context: Context, uriString: String?): String {
     }
 }
 
-private fun chooseFreeName(tree: DocumentFile, name: String, suffix: String): String {
+internal fun chooseFreeName(tree: DocumentFile, name: String, suffix: String): String {
     if (tree.findFile(name) == null) return name
     val base = name.removeSuffix(".$suffix")
     var i = 2
@@ -435,7 +368,7 @@ private fun chooseFreeName(tree: DocumentFile, name: String, suffix: String): St
     }
 }
 
-private fun deleteRef(context: Context, ref: String) {
+internal fun deleteRef(context: Context, ref: String) {
     try {
         if (ref.startsWith("content://")) {
             context.contentResolver.delete(Uri.parse(ref), null, null)
@@ -446,154 +379,7 @@ private fun deleteRef(context: Context, ref: String) {
     }
 }
 
-private fun isSpotifyLike(text: String): Boolean {
-    val t = text.trim().lowercase()
-    return t.startsWith("spotify:") || t.contains("spotify.com/")
-}
-
-private fun spotifyUrl(text: String): String {
-    val t = text.trim()
-    if (t.startsWith("spotify:", ignoreCase = true)) {
-        val parts = t.split(":")
-        if (parts.size >= 3) {
-            return "https://open.spotify.com/${parts[1]}/${parts[2]}"
-        }
-    }
-    return if (t.startsWith("http://") || t.startsWith("https://")) t else "https://$t"
-}
-
-private fun spotifyTitle(trackUrl: String): String? {
-    val endpoint = "https://open.spotify.com/oembed?url=" +
-        URLEncoder.encode(trackUrl, "UTF-8")
-    val conn = URL(endpoint).openConnection() as HttpURLConnection
-    conn.connectTimeout = 15000
-    conn.readTimeout = 15000
-    conn.setRequestProperty("User-Agent", NetDownloader.USER_AGENT)
-    try {
-        if (conn.responseCode !in 200..299) return null
-        val body = conn.inputStream.bufferedReader().use { it.readText() }
-        return JSONObject(body).optString("title").takeIf { it.isNotBlank() }
-    } finally {
-        conn.disconnect()
-    }
-}
-
-private fun isUrlLike(text: String): Boolean {
-    val t = text.trim().lowercase()
-    return t.startsWith("http://") || t.startsWith("https://") ||
-        t.startsWith("youtube.com/") || t.startsWith("www.youtube.com/") ||
-        t.startsWith("m.youtube.com/") || t.startsWith("youtu.be/")
-}
-
-private fun toResult(item: StreamInfoItem): SongResult {
-    return SongResult(
-        url = item.url,
-        title = item.name ?: "Untitled",
-        uploader = item.uploaderName ?: "",
-        duration = item.duration
-    )
-}
-
-private fun searchYoutube(query: String): List<SongResult> {
-    val service = ServiceList.YouTube
-    val extractor = service.getSearchExtractor(query)
-    val info = SearchInfo.getInfo(extractor)
-    return info.relatedItems.orEmpty()
-        .filterIsInstance<StreamInfoItem>()
-        .take(20)
-        .map { toResult(it) }
-}
-
-fun fetchResults(text: String): SearchOutcome {
-    if (isSpotifyLike(text)) {
-        val url = spotifyUrl(text)
-        val title = spotifyTitle(url) ?: throw IOException("Could not read that Spotify link")
-        val items = searchYoutube(title)
-        return SearchOutcome(
-            items,
-            "Spotify link: searched YouTube for \"$title\" (Spotify audio can't be downloaded)"
-        )
-    }
-    if (isUrlLike(text)) {
-        val url = if (text.startsWith("http://") || text.startsWith("https://")) {
-            text.trim()
-        } else {
-            "https://${text.trim()}"
-        }
-        val service = try {
-            NewPipe.getServiceByUrl(url)
-        } catch (e: Exception) {
-            throw IOException("Unsupported link")
-        }
-        val linkType = try {
-            service.getLinkTypeByUrl(url)
-        } catch (e: Exception) {
-            StreamingService.LinkType.NONE
-        }
-        when (linkType) {
-            StreamingService.LinkType.PLAYLIST -> {
-                val info = PlaylistInfo.getInfo(service, url)
-                val items = info.relatedItems.orEmpty()
-                    .filterIsInstance<StreamInfoItem>()
-                    .take(20)
-                    .map { toResult(it) }
-                return SearchOutcome(items, if (items.isEmpty()) "No videos in that playlist" else null)
-            }
-            StreamingService.LinkType.CHANNEL -> {
-                val channel = ChannelInfo.getInfo(service, url)
-                val tabs = channel.tabs
-                val tab = tabs.firstOrNull { t ->
-                    t.contentFilters.any { it.contains("video", ignoreCase = true) }
-                } ?: tabs.firstOrNull()
-                if (tab != null) {
-                    val tabInfo = ChannelTabInfo.getInfo(service, tab)
-                    val items = tabInfo.relatedItems.orEmpty()
-                        .filterIsInstance<StreamInfoItem>()
-                        .take(20)
-                        .map { toResult(it) }
-                    return SearchOutcome(items, if (items.isEmpty()) "No videos on that channel" else null)
-                }
-                return SearchOutcome(emptyList(), "No videos on that channel")
-            }
-            else -> {
-                val info = StreamInfo.getInfo(service, url)
-                val item = SongResult(
-                    url = info.url,
-                    title = info.name ?: "Untitled",
-                    uploader = info.uploaderName ?: "",
-                    duration = info.duration
-                )
-                return SearchOutcome(listOf(item), null)
-            }
-        }
-    }
-    return SearchOutcome(searchYoutube(text), null)
-}
-
-private fun formatDuration(seconds: Long): String {
-    if (seconds <= 0) return ""
-    val h = seconds / 3600
-    val m = (seconds % 3600) / 60
-    val s = seconds % 60
-    return if (h > 0) {
-        String.format(Locale.US, "%d:%02d:%02d", h, m, s)
-    } else {
-        String.format(Locale.US, "%d:%02d", m, s)
-    }
-}
-
-internal fun pickAudio(streams: List<AudioStream>): AudioStream? {
-    val usable = streams.filter { it.content.isNotBlank() }
-    if (usable.isEmpty()) return null
-    val m4a = usable.filter { it.format == MediaFormat.M4A }
-    val pool = if (m4a.isNotEmpty()) m4a else usable
-    val withBitrate = pool.filter { it.averageBitrate > 0 }
-    if (withBitrate.isEmpty()) return pool.maxByOrNull { it.averageBitrate } ?: pool.first()
-    return withBitrate.minByOrNull { kotlin.math.abs(it.averageBitrate - 128000) }
-}
-
-private fun safeFileName(raw: String, suffix: String): String {
-    val ext = if (suffix.isBlank()) "m4a" else suffix.lowercase()
+internal fun sanitizeBaseName(raw: String): String {
     val cleaned = raw.map { ch ->
         if (ch == '/' || ch == '\\' || ch == ':' || ch == '*' || ch == '?' ||
             ch == '"' || ch == '<' || ch == '>' || ch == '|' || ch.code < 32
@@ -606,239 +392,62 @@ private fun safeFileName(raw: String, suffix: String): String {
     var name = cleaned.replace(Regex("\\s+"), " ").trim().trim('.')
     if (name.isEmpty()) name = "audio"
     if (name.length > 100) name = name.take(100).trim()
-    if (!name.endsWith(".$ext", ignoreCase = true)) {
-        name = "$name.$ext"
-    }
     return name
 }
 
-private fun uniqueFile(dir: File, name: String, suffix: String): File {
-    var candidate = File(dir, name)
-    if (!candidate.exists()) return candidate
-    val base = name.removeSuffix(".$suffix")
-    var i = 2
-    while (true) {
-        candidate = File(dir, "$base ($i).$suffix")
-        if (!candidate.exists()) return candidate
-        i++
-    }
+internal fun pickAudio(streams: List<AudioStream>): AudioStream? {
+    val usable = streams.filter { it.content.isNotBlank() }
+    if (usable.isEmpty()) return null
+    val m4a = usable.filter { it.format == MediaFormat.M4A }
+    val pool = if (m4a.isNotEmpty()) m4a else usable
+    val withBitrate = pool.filter { it.averageBitrate > 0 }
+    if (withBitrate.isEmpty()) return pool.maxByOrNull { it.averageBitrate } ?: pool.first()
+    return withBitrate.minByOrNull { kotlin.math.abs(it.averageBitrate - 128000) }
 }
 
-private suspend fun copyStream(
-    input: InputStream,
-    out: OutputStream,
-    startBytes: Long,
-    totalBytes: Long,
-    control: DownloadControl,
-    onProgress: suspend (Float) -> Unit
-) {
-    val buf = ByteArray(64 * 1024)
-    var done = startBytes
-    control.bytesDone = done
-    var lastPct = -1
-    while (true) {
-        if (control.pauseRequested) throw PauseSignal()
-        coroutineContext.ensureActive()
-        val read = input.read(buf)
-        if (read < 0) break
-        out.write(buf, 0, read)
-        done += read
-        control.bytesDone = done
-        if (totalBytes > 0) {
-            val pct = ((done * 100) / totalBytes).toInt().coerceIn(0, 100)
-            if (pct != lastPct) {
-                lastPct = pct
-                onProgress(pct / 100f)
-            }
+data class VideoPick(val stream: VideoStream, val note: String?)
+
+internal fun pickVideo(info: StreamInfo): VideoPick {
+    val muxed = info.videoStreams.orEmpty().filter { it.content.isNotBlank() && !it.isVideoOnly }
+    if (muxed.isEmpty()) {
+        val separate = info.videoOnlyStreams.orEmpty().any { it.content.isNotBlank() }
+        if (separate) {
+            throw IOException(
+                "Only separate video and audio streams exist for this one, and merging them isn't supported. Video can't be downloaded."
+            )
         }
+        throw IOException("No video stream found for this video")
     }
-    out.flush()
+    val mp4 = muxed.filter {
+        it.format == MediaFormat.MP4 || (it.format?.suffix ?: "").equals("mp4", ignoreCase = true)
+    }
+    val pool = if (mp4.isNotEmpty()) mp4 else muxed
+    val capped = pool.filter { videoHeight(it) in 1..720 }
+    val best = if (capped.isNotEmpty()) {
+        capped.maxByOrNull { videoHeight(it) } ?: capped.first()
+    } else {
+        pool.maxByOrNull { videoHeight(it) } ?: pool.first()
+    }
+    val h = videoHeight(best)
+    val note = if (h > 720 || h <= 0) {
+        val label = best.resolution.takeIf { it.isNotBlank() } ?: "unknown quality"
+        "Saved the highest muxed video ($label); no muxed version at 720p or lower"
+    } else {
+        null
+    }
+    return VideoPick(best, note)
 }
 
-suspend fun downloadSong(
-    context: Context,
-    item: SongResult,
-    folderUri: String?,
-    resumeFrom: PartialDownload?,
-    control: DownloadControl,
-    onProgress: suspend (Float) -> Unit
-): SavedFile {
-    val extractorService = NewPipe.getServiceByUrl(item.url)
-    val info = StreamInfo.getInfo(extractorService, item.url)
-    val stream = pickAudio(info.audioStreams)
-        ?: throw IOException("No audio stream found for this video")
-    val suffix = stream.format?.suffix ?: "m4a"
-    val mime = stream.format?.mimeType ?: "audio/mp4"
-    val url = stream.content
-    val safeName = resumeFrom?.name ?: safeFileName(
-        "${info.name ?: item.title} - ${info.uploaderName ?: item.uploader}",
-        suffix
-    )
-    val startAt = resumeFrom?.bytes ?: 0L
+private fun videoHeight(v: VideoStream): Int {
+    if (v.height > 0) return v.height
+    val m = Regex("(\\d{3,4})p").find(v.resolution)
+    return m?.groupValues?.get(1)?.toIntOrNull() ?: 0
+}
 
-    val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-        instanceFollowRedirects = true
-        connectTimeout = 20000
-        readTimeout = 20000
-        setRequestProperty("User-Agent", NetDownloader.USER_AGENT)
-        setRequestProperty("Accept", "*/*")
-        if (startAt > 0) setRequestProperty("Range", "bytes=$startAt-")
+fun formatByteSize(bytes: Long): String {
+    if (bytes <= 0) return "0 KB"
+    if (bytes >= 1024L * 1024L) {
+        return String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
     }
-    try {
-        val code = conn.responseCode
-        if (code != 206 && code !in 200..299) throw IOException("HTTP $code")
-        val resuming = startAt > 0 && code == 206
-        if (resumeFrom != null && !resuming) {
-            deleteRef(context, resumeFrom.ref)
-        }
-        val contentLength = conn.contentLengthLong
-        val fullTotal = if (resuming) startAt + contentLength else contentLength
-        val effectiveStart = if (resuming) startAt else 0L
-        control.bytesDone = effectiveStart
-
-        if (!folderUri.isNullOrBlank()) {
-            val tree = DocumentFile.fromTreeUri(context, Uri.parse(folderUri))
-                ?: throw IOException("The chosen folder is not available")
-            if (!tree.canWrite()) throw IOException("No write access to the chosen folder")
-            val doc: DocumentFile
-            val finalName: String
-            if (resumeFrom != null && resuming) {
-                doc = DocumentFile.fromSingleUri(context, Uri.parse(resumeFrom.ref))
-                    ?: throw IOException("Paused file is gone")
-                finalName = doc.name ?: safeName
-            } else {
-                finalName = chooseFreeName(tree, safeName, suffix)
-                doc = tree.createFile("audio/$suffix", finalName)
-                    ?: throw IOException("Cannot create the file in the chosen folder")
-            }
-            val label = folderLabelFor(context, folderUri)
-            try {
-                val out = context.contentResolver.openOutputStream(
-                    doc.uri,
-                    if (resuming) "wa" else "wt"
-                ) ?: throw IOException("Cannot open the file for writing")
-                out.use { output ->
-                    conn.inputStream.use { input ->
-                        copyStream(input, output, effectiveStart, fullTotal, control, onProgress)
-                    }
-                }
-            } catch (p: PauseSignal) {
-                throw PauseException(
-                    PartialDownload(
-                        finalName,
-                        doc.uri.toString(),
-                        "$label/$finalName",
-                        suffix,
-                        control.bytesDone
-                    )
-                )
-            } catch (e: Exception) {
-                try {
-                    doc.delete()
-                } catch (_: Exception) {
-                }
-                throw e
-            }
-            return SavedFile(finalName, doc.uri.toString(), "$label/$finalName", control.bytesDone)
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val resolver = context.contentResolver
-            val uri: Uri = if (resumeFrom != null && resuming) {
-                Uri.parse(resumeFrom.ref)
-            } else {
-                val values = ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, safeName)
-                    put(MediaStore.Downloads.MIME_TYPE, mime)
-                    put(
-                        MediaStore.Downloads.RELATIVE_PATH,
-                        Environment.DIRECTORY_DOWNLOADS + "/songgrab"
-                    )
-                    put(MediaStore.Downloads.IS_PENDING, 1)
-                }
-                resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                    ?: throw IOException("Cannot create the file in Downloads")
-            }
-            try {
-                val out = resolver.openOutputStream(uri, if (resuming) "wa" else "wt")
-                    ?: throw IOException("Cannot open the file for writing")
-                out.use { output ->
-                    conn.inputStream.use { input ->
-                        copyStream(input, output, effectiveStart, fullTotal, control, onProgress)
-                    }
-                }
-            } catch (p: PauseSignal) {
-                throw PauseException(
-                    PartialDownload(
-                        safeName,
-                        uri.toString(),
-                        "Downloads/songgrab/$safeName",
-                        suffix,
-                        control.bytesDone
-                    )
-                )
-            } catch (e: Exception) {
-                try {
-                    resolver.delete(uri, null, null)
-                } catch (_: Exception) {
-                }
-                throw e
-            }
-            val done = ContentValues().apply {
-                put(MediaStore.Downloads.IS_PENDING, 0)
-            }
-            resolver.update(uri, done, null, null)
-            return SavedFile(
-                safeName,
-                uri.toString(),
-                "Downloads/songgrab/$safeName",
-                control.bytesDone
-            )
-        }
-
-        val dir = File(
-            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-            "songgrab"
-        )
-        if (!dir.exists() && !dir.mkdirs()) {
-            throw IOException("Cannot create Downloads/songgrab")
-        }
-        val file = if (resumeFrom != null && resuming) {
-            File(resumeFrom.ref)
-        } else {
-            uniqueFile(dir, safeName, suffix)
-        }
-        try {
-            conn.inputStream.use { input ->
-                FileOutputStream(file, resuming).use { output ->
-                    copyStream(input, output, effectiveStart, fullTotal, control, onProgress)
-                }
-            }
-        } catch (p: PauseSignal) {
-            throw PauseException(
-                PartialDownload(
-                    file.name,
-                    file.absolutePath,
-                    "Downloads/songgrab/${file.name}",
-                    suffix,
-                    control.bytesDone
-                )
-            )
-        } catch (e: Exception) {
-            try {
-                file.delete()
-            } catch (_: Exception) {
-            }
-            throw e
-        }
-        MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), arrayOf(mime), null)
-        return SavedFile(
-            file.name,
-            file.absolutePath,
-            "Downloads/songgrab/${file.name}",
-            control.bytesDone
-        )
-    } finally {
-        conn.disconnect()
-    }
+    return String.format(Locale.US, "%d KB", bytes / 1024)
 }
