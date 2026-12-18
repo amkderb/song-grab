@@ -7,6 +7,7 @@ import android.media.MediaPlayer
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -48,7 +49,12 @@ data class AppSettings(
     val font: String = "serif",
     val bold: Boolean = true,
     val highContrast: Boolean = true,
-    val wifiOnly: Boolean = false
+    val wifiOnly: Boolean = false,
+    val compactList: Boolean = false,
+    val autoPlayNext: Boolean = false,
+    val subfolderMode: String = "off",
+    val peertubeServer: String = "https://framatube.org",
+    val jamendoClientId: String = ""
 )
 
 data class SongResult(
@@ -58,7 +64,9 @@ data class SongResult(
     val duration: Long,
     val direct: Boolean = false,
     val ext: String? = null,
-    val mime: String? = null
+    val mime: String? = null,
+    val kind: String = "audio",
+    val source: String = ""
 )
 
 enum class DownloadMode { AUDIO, VIDEO }
@@ -76,7 +84,11 @@ data class QueueEntry(
     val name: String? = null,
     val path: String? = null,
     val suffix: String? = null,
-    val bytes: Long = 0L
+    val bytes: Long = 0L,
+    val customName: String? = null,
+    val clipStartSec: Int = 0,
+    val clipEndSec: Int = 0,
+    val addedAt: Long = System.currentTimeMillis()
 )
 
 data class HistoryEntry(
@@ -84,7 +96,10 @@ data class HistoryEntry(
     val path: String,
     val ref: String,
     val date: Long,
-    val size: Long
+    val size: Long,
+    val url: String = "",
+    val source: String = "",
+    val uploader: String = ""
 )
 
 data class SavedFile(
@@ -122,20 +137,58 @@ data class SearchOutcome(
 )
 
 class MainActivity : ComponentActivity() {
+    private var crashText by mutableStateOf<String?>(null)
+    private var widgetQuery by mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        crashText = readCrash(this)
+        widgetQuery = intent?.getStringExtra(EXTRA_WIDGET_QUERY)
         setContent {
-            SonarAppRoot()
+            val crash = crashText
+            if (crash != null) {
+                MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFF4ADE80L))) {
+                    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                        CrashScreen(text = crash) {
+                            clearCrash(this)
+                            crashText = null
+                        }
+                    }
+                }
+            } else {
+                SonarAppRoot(
+                    widgetQuery = widgetQuery,
+                    onWidgetQueryUsed = { widgetQuery = null }
+                )
+            }
         }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == ACTION_WIDGET_SEARCH || intent.hasExtra(EXTRA_WIDGET_QUERY)) {
+            widgetQuery = intent.getStringExtra(EXTRA_WIDGET_QUERY) ?: ""
+        }
+    }
+
+    companion object {
+        const val EXTRA_WIDGET_QUERY = "widget_query"
+        const val ACTION_WIDGET_SEARCH = "com.ace.songgrab.action.WIDGET_SEARCH"
     }
 }
 
 @Composable
-fun SonarAppRoot() {
+fun SonarAppRoot(widgetQuery: String? = null, onWidgetQueryUsed: () -> Unit = {}) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("songgrab", Context.MODE_PRIVATE) }
     var settings by remember { mutableStateOf(loadSettings(prefs)) }
     var showSettings by remember { mutableStateOf(false) }
+    var showSplash by remember { mutableStateOf(true) }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(1300)
+        showSplash = false
+    }
     val configuration = LocalConfiguration.current
     val systemDark = (configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
         Configuration.UI_MODE_NIGHT_YES
@@ -149,33 +202,40 @@ fun SonarAppRoot() {
     val typography = buildTypography(settings)
     MaterialTheme(colorScheme = colors, typography = typography) {
         Box(modifier = Modifier.fillMaxSize()) {
-            SonarScreen(
-                onOpenSettings = { showSettings = true },
-                folderUri = folderUri
-            )
-            if (showSettings) {
-                BackHandler { showSettings = false }
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.background
-                ) {
-                    SettingsScreen(
-                        settings = settings,
-                        onSettingsChange = { updated ->
-                            settings = updated
-                            saveSettings(prefs, updated)
-                        },
-                        onBack = { showSettings = false },
-                        folderUri = folderUri,
-                        onFolderUriChange = { updated ->
-                            folderUri = updated
-                            if (updated == null) {
-                                prefs.edit().remove("folder_uri").apply()
-                            } else {
-                                prefs.edit().putString("folder_uri", updated).apply()
+            if (showSplash) {
+                SplashScreen()
+            } else {
+                SonarScreen(
+                    onOpenSettings = { showSettings = true },
+                    folderUri = folderUri,
+                    settings = settings,
+                    initialQuery = widgetQuery,
+                    onInitialQueryUsed = onWidgetQueryUsed
+                )
+                if (showSettings) {
+                    BackHandler { showSettings = false }
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = MaterialTheme.colorScheme.background
+                    ) {
+                        SettingsScreen(
+                            settings = settings,
+                            onSettingsChange = { updated ->
+                                settings = updated
+                                saveSettings(prefs, updated)
+                            },
+                            onBack = { showSettings = false },
+                            folderUri = folderUri,
+                            onFolderUriChange = { updated ->
+                                folderUri = updated
+                                if (updated == null) {
+                                    prefs.edit().remove("folder_uri").apply()
+                                } else {
+                                    prefs.edit().putString("folder_uri", updated).apply()
+                                }
                             }
-                        }
-                    )
+                        )
+                    }
                 }
             }
         }
@@ -242,7 +302,12 @@ fun loadSettings(prefs: SharedPreferences): AppSettings {
         font = prefs.getString("font", "serif") ?: "serif",
         bold = prefs.getBoolean("bold", true),
         highContrast = prefs.getBoolean("high_contrast", true),
-        wifiOnly = prefs.getBoolean("wifi_only", false)
+        wifiOnly = prefs.getBoolean("wifi_only", false),
+        compactList = prefs.getBoolean("compact_list", false),
+        autoPlayNext = prefs.getBoolean("auto_play_next", false),
+        subfolderMode = prefs.getString("subfolder_mode", "off") ?: "off",
+        peertubeServer = prefs.getString("peertube_server", "https://framatube.org") ?: "https://framatube.org",
+        jamendoClientId = prefs.getString("jamendo_client_id", "") ?: ""
     )
 }
 
@@ -254,6 +319,11 @@ fun saveSettings(prefs: SharedPreferences, settings: AppSettings) {
         .putBoolean("bold", settings.bold)
         .putBoolean("high_contrast", settings.highContrast)
         .putBoolean("wifi_only", settings.wifiOnly)
+        .putBoolean("compact_list", settings.compactList)
+        .putBoolean("auto_play_next", settings.autoPlayNext)
+        .putString("subfolder_mode", settings.subfolderMode)
+        .putString("peertube_server", settings.peertubeServer)
+        .putString("jamendo_client_id", settings.jamendoClientId)
         .apply()
 }
 
@@ -270,6 +340,25 @@ fun isOnWifi(context: Context): Boolean {
 
 class SimplePlayer(private val context: Context) {
     private var player: MediaPlayer? = null
+
+    fun audioSessionId(): Int {
+        return try {
+            player?.audioSessionId ?: 0
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    fun setSpeed(speed: Float) {
+        try {
+            player?.let { mp ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    mp.playbackParams = mp.playbackParams.setSpeed(speed)
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
 
     fun play(ref: String, onDone: () -> Unit): Boolean {
         stop()
@@ -323,7 +412,10 @@ fun loadHistoryList(prefs: SharedPreferences): List<HistoryEntry> {
                 path = obj.optString("path"),
                 ref = obj.optString("ref"),
                 date = obj.optLong("date"),
-                size = obj.optLong("size")
+                size = obj.optLong("size"),
+                url = obj.optString("url"),
+                source = obj.optString("source"),
+                uploader = obj.optString("uploader")
             )
         }
     } catch (e: Exception) {
@@ -341,6 +433,9 @@ fun saveHistoryList(prefs: SharedPreferences, list: List<HistoryEntry>) {
                 put("ref", entry.ref)
                 put("date", entry.date)
                 put("size", entry.size)
+                put("url", entry.url)
+                put("source", entry.source)
+                put("uploader", entry.uploader)
             }
         )
     }
@@ -418,7 +513,9 @@ internal fun pickVideo(info: StreamInfo): VideoPick {
         }
         throw IOException("No video stream found for this video")
     }
-    val mp4 = muxed.filter { (it.format?.suffix ?: "").equals("mp4", ignoreCase = true) }
+    val mp4 = muxed.filter {
+        (it.format?.suffix ?: "").equals("mp4", ignoreCase = true)
+    }
     val pool = if (mp4.isNotEmpty()) mp4 else muxed
     val capped = pool.filter { videoHeight(it) in 1..720 }
     val best = if (capped.isNotEmpty()) {
