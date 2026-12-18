@@ -13,6 +13,10 @@ import androidx.compose.ui.unit.dp
 fun AddOnsScreen(
     sources: Set<String>,
     onSourcesChange: (Set<String>) -> Unit,
+    peertubeServer: String,
+    onPeertubeServerChange: (String) -> Unit,
+    jamendoClientId: String,
+    onJamendoChange: (String) -> Unit,
     onBack: () -> Unit
 ) {
     Column(
@@ -49,6 +53,37 @@ fun AddOnsScreen(
                 }
             }
             Spacer(Modifier.height(10.dp))
+            if (option.id == "peertube") {
+                OutlinedTextField(
+                    value = peertubeServer,
+                    onValueChange = onPeertubeServerChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("PeerTube server") },
+                    placeholder = { Text("https://framatube.org") },
+                    singleLine = true
+                )
+                Text(
+                    "Any PeerTube server address works. New: https://joinpeertube.org/instances",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(10.dp))
+            }
+            if (option.id == "jamendo") {
+                OutlinedTextField(
+                    value = jamendoClientId,
+                    onValueChange = onJamendoChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Jamendo client id") },
+                    singleLine = true
+                )
+                Text(
+                    "Jamendo needs a free developer client id from developer.jamendo.com (app name: Sonar). Paste it here to turn the source on.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(10.dp))
+            }
         }
         Text(
             "Spotify: a Spotify link only reads the track name and finds the audio on YouTube. Spotify's own audio is not downloaded.",
@@ -57,7 +92,13 @@ fun AddOnsScreen(
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            "Not included: PeerTube, because it has to be searched one server at a time, and any service that needs an account key or a server.",
+            "SoundCloud playlists: paste a SoundCloud set link and every track loads for Download all.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Internet Archive: searches archive.org audio items. Jamendo: Creative Commons music, needs the client id above. PeerTube: videos and audio from the server above.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

@@ -2,11 +2,13 @@ package com.ace.songgrab
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -22,6 +24,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -53,12 +57,55 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+
+data class DownloadOptions(
+    val mode: DownloadMode,
+    val name: String,
+    val clipStartSec: Int,
+    val clipEndSec: Int
+)
+
+private data class QueueRowState(
+    val isPlaying: Boolean,
+    val canUp: Boolean,
+    val canDown: Boolean,
+    val compact: Boolean,
+    val converting: Boolean
+)
+
+private class QueueRowActions(
+    val onPause: () -> Unit,
+    val onResume: () -> Unit,
+    val onCancel: () -> Unit,
+    val onRetry: () -> Unit,
+    val onPlay: () -> Unit,
+    val onUp: () -> Unit,
+    val onDown: () -> Unit,
+    val onConvert: () -> Unit
+)
+
+private data class ResultRowState(
+    val selected: Boolean,
+    val queuedStatus: QueueStatus?,
+    val preview: PreviewRowState,
+    val compact: Boolean
+)
+
+private class ResultRowActions(
+    val onToggle: () -> Unit,
+    val onPreview: () -> Unit,
+    val onDownload: () -> Unit,
+    val onShare: () -> Unit
+)
 
 @Composable
-fun SonarScreen(onOpenSettings: () -> Unit, folderUri: String?) {
+fun SonarScreen(
+    onOpenSettings: () -> Unit,
+    folderUri: String?,
+    settings: AppSettings,
+    initialQuery: String? = null,
+    onInitialQueryUsed: () -> Unit = {}
+) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("songgrab", Context.MODE_PRIVATE) }
     val scope = rememberCoroutineScope()
@@ -91,11 +138,13 @@ fun SonarScreen(onOpenSettings: () -> Unit, folderUri: String?) {
     val history = DownloadHub.history
     var tab by remember { mutableStateOf(0) }
     var playingKey by remember { mutableStateOf<String?>(null) }
+    var nowPlayingTitle by remember { mutableStateOf("") }
     var previewKey by remember { mutableStateOf<String?>(null) }
     var previewLoading by remember { mutableStateOf(false) }
     var previewPlaying by remember { mutableStateOf(false) }
     var previewError by remember { mutableStateOf<String?>(null) }
     var previewProgress by remember { mutableStateOf(0f) }
+    var previewItem by remember { mutableStateOf<SongResult?>(null) }
     LaunchedEffect(previewKey, previewPlaying) {
         while (previewKey != null && previewPlaying) {
             previewProgress = previewPlayer.progress()
@@ -111,6 +160,21 @@ fun SonarScreen(onOpenSettings: () -> Unit, folderUri: String?) {
     var messageIsError by remember { mutableStateOf(true) }
     var pending by remember { mutableStateOf<Pair<SongResult, DownloadMode>?>(null) }
     var choiceItem by remember { mutableStateOf<SongResult?>(null) }
+    var duplicateRequest by remember { mutableStateOf<Pair<SongResult, DownloadOptions>?>(null) }
+    var batchRenameOpen by remember { mutableStateOf(false) }
+    var convertingKey by remember { mutableStateOf<String?>(null) }
+    var recentSearches by remember { mutableStateOf(loadRecentSearches(prefs)) }
+    var previewHistory by remember { mutableStateOf(loadPreviewHistory(prefs)) }
+    var filterKind by remember { mutableStateOf("all") }
+    var searchMode by remember { mutableStateOf("all") }
+    var historySort by remember { mutableStateOf("newest") }
+    var online by remember { mutableStateOf(isOnline(context)) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(5000)
+            online = isOnline(context)
+        }
+    }
     val folderLabel = folderLabelFor(context, folderUri)
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -124,9 +188,11 @@ fun SonarScreen(onOpenSettings: () -> Unit, folderUri: String?) {
             Toast.makeText(context, "Storage permission is needed to save", Toast.LENGTH_SHORT).show()
         }
     }
+
     fun stopPreview() {
         previewPlayer.stop()
         previewKey = null
+        previewItem = null
         previewLoading = false
         previewPlaying = false
         previewError = null
@@ -144,7 +210,9 @@ fun SonarScreen(onOpenSettings: () -> Unit, folderUri: String?) {
         player.stop()
         playingKey = null
         previewKey = url
+        previewItem = item
         previewLoading = true
+        previewHistory = recordPreviewHistory(prefs, item)
         scope.launch {
             try {
                 val streamUrl = withContext(Dispatchers.IO) { resolveAudioStreamUrl(item) }
@@ -184,7 +252,7 @@ fun SonarScreen(onOpenSettings: () -> Unit, folderUri: String?) {
         }
     }
 
-    fun togglePlay(key: String, ref: String) {
+    fun togglePlay(key: String, ref: String, title: String) {
         if (previewKey != null) stopPreview()
         if (playingKey == key) {
             player.stop()
@@ -194,6 +262,7 @@ fun SonarScreen(onOpenSettings: () -> Unit, folderUri: String?) {
             val ok = player.play(ref) { playingKey = null }
             if (ok) {
                 playingKey = key
+                nowPlayingTitle = title
             } else {
                 playingKey = null
                 Toast.makeText(context, "Cannot play this file", Toast.LENGTH_SHORT).show()
@@ -201,32 +270,58 @@ fun SonarScreen(onOpenSettings: () -> Unit, folderUri: String?) {
         }
     }
 
-    fun queueItem(item: SongResult, mode: DownloadMode) {
+    fun enqueueNow(item: SongResult, options: DownloadOptions) {
         val needsPermission = Build.VERSION.SDK_INT < 29 &&
             folderUri.isNullOrBlank() &&
             ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.WRITE_EXTERNAL_STORAGE
             ) != PackageManager.PERMISSION_GRANTED
-        if (needsPermission) {
-            pending = Pair(item, mode)
+        if (needsPermission && options.clipStartSec == 0 && options.clipEndSec == 0 && options.name.isBlank()) {
+            pending = Pair(item, options.mode)
             permissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         } else {
-            DownloadHub.enqueue(context, item, mode)
+            DownloadHub.enqueueCustom(
+                context,
+                item,
+                options.mode,
+                options.name,
+                options.clipStartSec,
+                options.clipEndSec
+            )
         }
     }
 
-    fun runSearch(raw: String) {
+    fun requestQueue(item: SongResult, options: DownloadOptions) {
+        val already = DownloadHub.history.firstOrNull { h ->
+            (h.url.isNotBlank() && h.url == item.url) ||
+                (h.title.isNotBlank() && h.title.equals(item.title, ignoreCase = true))
+        }
+        if (already != null) {
+            duplicateRequest = Pair(item, options)
+        } else {
+            enqueueNow(item, options)
+        }
+    }
+
+    fun runSearch(raw: String, forceFilter: String? = null) {
         val text = raw.trim()
         if (text.isEmpty()) return
         searching = true
         message = null
         messageIsError = true
         selected = emptySet()
+        val effectiveFilter = forceFilter ?: filterKind
         val enabled = loadEnabledSources(prefs)
         scope.launch {
             try {
-                val outcome = withContext(Dispatchers.IO) { searchAll(text, enabled) }
+                val outcome = withContext(Dispatchers.IO) {
+                    if (effectiveFilter == "playlists") {
+                        searchPlaylists(text, enabled)
+                    } else {
+                        searchAll(text, enabled)
+                    }
+                }
                 isCollection = outcome.isCollection
                 results = outcome.items.take(if (outcome.isCollection) 100 else 20)
                 if (results.isEmpty()) {
@@ -243,6 +338,7 @@ fun SonarScreen(onOpenSettings: () -> Unit, folderUri: String?) {
                 } else {
                     message = outcome.note
                     messageIsError = false
+                    recentSearches = addRecentSearch(prefs, text)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -257,6 +353,27 @@ fun SonarScreen(onOpenSettings: () -> Unit, folderUri: String?) {
         }
     }
 
+    LaunchedEffect(initialQuery) {
+        val q = initialQuery
+        if (q != null) {
+            query = q
+            if (q.isNotBlank()) runSearch(q)
+            onInitialQueryUsed()
+        }
+    }
+
+    val shownResults = remember(results, filterKind, searchMode, query, isCollection) {
+        filterResults(results, filterKind, searchMode, query, isCollection)
+    }
+    val sortedHistory = remember(history, historySort) {
+        when (historySort) {
+            "largest" -> history.sortedByDescending { it.size }
+            "source" -> history.sortedWith(compareBy({ entrySource(it).lowercase() }, { -it.date }))
+            else -> history.sortedByDescending { it.date }
+        }
+    }
+    val favorites = remember(history) { favoriteEntries(history) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -264,242 +381,877 @@ fun SonarScreen(onOpenSettings: () -> Unit, folderUri: String?) {
             .navigationBarsPadding()
             .padding(horizontal = 16.dp)
     ) {
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 "Sonar",
                 style = MaterialTheme.typography.headlineSmall,
                 modifier = Modifier.weight(1f)
             )
-            TextButton(
-                onClick = { tab = 0 },
-                contentPadding = PaddingValues(horizontal = 8.dp)
-            ) {
-                Text(if (tab == 0) "[Search]" else "Search")
-            }
-            TextButton(
-                onClick = { tab = 1 },
-                contentPadding = PaddingValues(horizontal = 8.dp)
-            ) {
-                Text(if (tab == 1) "[Browser]" else "Browser")
-            }
             TextButton(onClick = onOpenSettings) {
                 Text("Settings")
             }
         }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TabButton("Search", tab == 0) { tab = 0 }
+            TabButton("Browser", tab == 1) { tab = 1 }
+            TabButton("Library", tab == 2) { tab = 2 }
+            TabButton("Favorites", tab == 3) { tab = 3 }
+        }
+        if (!online) {
+            Text(
+                "Offline · downloads in Library still play",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
         Spacer(Modifier.height(4.dp))
 
-        if (tab == 1) {
-            BrowserTab(
-                modifier = Modifier.weight(1f),
-                onQueue = { item, mode -> queueItem(item, mode) }
-            )
-        } else {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
+        when (tab) {
+            1 -> {
+                BrowserTab(
                     modifier = Modifier.weight(1f),
-                    placeholder = { Text("Search audio, or paste a link") },
-                    singleLine = true
+                    onQueue = { item, mode ->
+                        requestQueue(item, DownloadOptions(mode, "", 0, 0))
+                    }
                 )
-                Spacer(Modifier.width(8.dp))
-                Button(
-                    onClick = { runSearch(query) },
-                    enabled = !searching && query.isNotBlank()
-                ) {
-                    Text(if (searching) "…" else "Search")
-                }
             }
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(
-                    onClick = {
-                        val pasted = clipboard.getText()?.text?.trim().orEmpty()
-                        if (pasted.isNotEmpty()) {
-                            query = pasted
-                            runSearch(pasted)
-                        } else {
-                            message = "Clipboard is empty"
-                        }
+            2 -> {
+                LibraryTab(
+                    modifier = Modifier.weight(1f),
+                    history = sortedHistory,
+                    sort = historySort,
+                    onSortChange = { historySort = it },
+                    playingKey = playingKey,
+                    compact = settings.compactList,
+                    previews = previewHistory,
+                    onPlay = { key, ref, title -> togglePlay(key, ref, title) },
+                    onShare = { entry -> shareText(context, entry.url.ifBlank { entry.path }) },
+                    onPreviewBack = { item ->
+                        tab = 0
+                        togglePreview(item)
                     },
-                    enabled = !searching
+                    onClearPreviews = {
+                        clearPreviewHistory(prefs)
+                        previewHistory = emptyList()
+                    }
+                )
+            }
+            3 -> {
+                FavoritesTab(
+                    modifier = Modifier.weight(1f),
+                    favorites = favorites,
+                    playingKey = playingKey,
+                    compact = settings.compactList,
+                    onPlay = { key, ref, title -> togglePlay(key, ref, title) },
+                    onShare = { entry -> shareText(context, entry.url) }
+                )
+            }
+            else -> {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        modifier = Modifier.weight(1f),
+                        placeholder = { Text("Search audio, or paste a link") },
+                        singleLine = true
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = { runSearch(query) },
+                        enabled = !searching && query.isNotBlank() && (online || results.isNotEmpty())
+                    ) {
+                        Text(if (searching) "…" else "Search")
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Paste link")
-                }
-                Text(
-                    "Save to: $folderLabel",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            message?.let { msg ->
-                Text(
-                    msg,
-                    color = if (messageIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 4,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            if (searching) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                Spacer(Modifier.height(8.dp))
-            }
-
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(bottom = 8.dp)
-            ) {
-                if (queue.isNotEmpty()) {
-                    item(key = "queue-title") {
-                        Text("Download queue", style = MaterialTheme.typography.titleMedium)
+                    TextButton(
+                        onClick = {
+                            val pasted = clipboard.getText()?.text?.trim().orEmpty()
+                            if (pasted.isNotEmpty()) {
+                                query = pasted
+                                if (looksLikeLinkText(pasted)) {
+                                    message = "Pasted link, looking it up…"
+                                    messageIsError = false
+                                }
+                                runSearch(pasted)
+                            } else {
+                                message = "Clipboard is empty"
+                                messageIsError = true
+                            }
+                        },
+                        enabled = !searching
+                    ) {
+                        Text("Paste")
                     }
-                    itemsIndexed(queue, key = { _, e -> "q:" + e.key }) { index, entry ->
-                        QueueRow(
-                            entry = entry,
-                            isPlaying = playingKey == "q:${entry.key}",
-                            canUp = index > 0,
-                            canDown = index < queue.size - 1,
-                            onPause = { DownloadHub.pause(entry.key) },
-                            onResume = { DownloadHub.resume(context, entry.key) },
-                            onCancel = { DownloadHub.cancel(context, entry) },
-                            onRetry = { DownloadHub.retry(context, entry.key) },
-                            onPlay = {
-                                entry.ref?.let { togglePlay("q:${entry.key}", it) }
-                            },
-                            onUp = { DownloadHub.move(entry.key, -1) },
-                            onDown = { DownloadHub.move(entry.key, 1) }
-                        )
-                    }
+                    Text(
+                        "Save to: $folderLabel",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
-                if (results.isNotEmpty()) {
-                    item(key = "results-title") {
-                        Column {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    if (isCollection) "Playlist · ${results.size} items" else "Results",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    modifier = Modifier.weight(1f)
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Search:",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    ChipButton("Everything", searchMode == "all") { searchMode = "all" }
+                    ChipButton("Artist only", searchMode == "artist") { searchMode = "artist" }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "Filter:",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    ChipButton("All", filterKind == "all") { filterKind = "all" }
+                    ChipButton("Songs", filterKind == "songs") { filterKind = "songs" }
+                    ChipButton("Videos", filterKind == "videos") { filterKind = "videos" }
+                    ChipButton("Playlists", filterKind == "playlists") {
+                        filterKind = "playlists"
+                        if (query.isNotBlank()) runSearch(query, "playlists")
+                    }
+                    ChipButton("Long mixes", filterKind == "long") { filterKind = "long" }
+                }
+
+                if (query.isBlank() && recentSearches.isNotEmpty()) {
+                    RecentSearches(
+                        recent = recentSearches,
+                        onPick = { text ->
+                            query = text
+                            runSearch(text)
+                        },
+                        onClear = {
+                            clearRecentSearches(prefs)
+                            recentSearches = emptyList()
+                        }
+                    )
+                }
+
+                message?.let { msg ->
+                    Text(
+                        msg,
+                        color = if (messageIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                if (searching) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(8.dp))
+                }
+
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(if (settings.compactList) 4.dp else 8.dp),
+                    contentPadding = PaddingValues(bottom = 8.dp)
+                ) {
+                    if (queue.isNotEmpty()) {
+                        item(key = "queue-title") {
+                            QueueHeader(
+                                queue = queue,
+                                onResumeAll = { DownloadHub.resumeAll(context) },
+                                onBatchRename = { batchRenameOpen = true },
+                                onClearDone = { DownloadHub.clearFinished() }
+                            )
+                        }
+                        itemsIndexed(queue, key = { _, e -> "q:" + e.key }) { index, entry ->
+                            QueueRow(
+                                entry = entry,
+                                state = QueueRowState(
+                                    isPlaying = playingKey == "q:${entry.key}",
+                                    canUp = index > 0,
+                                    canDown = index < queue.size - 1,
+                                    compact = settings.compactList,
+                                    converting = convertingKey == entry.key
+                                ),
+                                actions = QueueRowActions(
+                                    onPause = { DownloadHub.pause(entry.key) },
+                                    onResume = { DownloadHub.resume(context, entry.key) },
+                                    onCancel = { DownloadHub.cancel(context, entry) },
+                                    onRetry = { DownloadHub.retry(context, entry.key) },
+                                    onPlay = {
+                                        entry.ref?.let { togglePlay("q:${entry.key}", it, entry.song.title) }
+                                    },
+                                    onUp = { DownloadHub.move(entry.key, -1) },
+                                    onDown = { DownloadHub.move(entry.key, 1) },
+                                    onConvert = {
+                                        if (convertingKey == null) {
+                                            convertingKey = entry.key
+                                            val copy = entry
+                                            scope.launch {
+                                                try {
+                                                    val saved = withContext(Dispatchers.IO) {
+                                                        convertSavedToAudio(context, copy, folderUri)
+                                                    }
+                                                    Toast.makeText(
+                                                        context,
+                                                        "Saved ${saved.name}",
+                                                        Toast.LENGTH_LONG
+                                                    ).show()
+                                                } catch (e: Exception) {
+                                                    recordLastError(context, "video to mp3 failed: ${e.message}")
+                                                    Toast.makeText(
+                                                        context,
+                                                        "Could not convert: ${e.message ?: "unknown"}",
+                                                        Toast.LENGTH_LONG
+                                                    ).show()
+                                                } finally {
+                                                    convertingKey = null
+                                                }
+                                            }
+                                        }
+                                    }
                                 )
-                                if (selected.isNotEmpty()) {
+                            )
+                        }
+                    }
+                    if (results.isNotEmpty()) {
+                        item(key = "results-title") {
+                            Column {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        if (isCollection) "Playlist · ${shownResults.size} of ${results.size} items"
+                                        else "Results · ${shownResults.size} of ${results.size}",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (selected.isNotEmpty()) {
+                                        Button(
+                                            onClick = {
+                                                val picks = results.filter { it.url in selected }
+                                                for (pick in picks) {
+                                                    requestQueue(pick, DownloadOptions(DownloadMode.AUDIO, "", 0, 0))
+                                                }
+                                                selected = emptySet()
+                                            },
+                                            modifier = Modifier.height(36.dp),
+                                            contentPadding = PaddingValues(horizontal = 10.dp)
+                                        ) {
+                                            Text("Download (${selected.size})")
+                                        }
+                                    }
+                                }
+                                if (isCollection) {
+                                    Spacer(Modifier.height(4.dp))
                                     Button(
                                         onClick = {
-                                            val picks = results.filter { it.url in selected }
-                                            DownloadHub.enqueueMany(context, picks, DownloadMode.AUDIO)
-                                            selected = emptySet()
+                                            for (pick in results) {
+                                                requestQueue(pick, DownloadOptions(DownloadMode.AUDIO, "", 0, 0))
+                                            }
                                         },
                                         modifier = Modifier.height(36.dp),
-                                        contentPadding = PaddingValues(horizontal = 10.dp)
+                                        contentPadding = PaddingValues(horizontal = 12.dp)
                                     ) {
-                                        Text("Download selected (${selected.size})")
+                                        Text("Download all (${results.size}) as audio")
                                     }
                                 }
                             }
-                            if (isCollection) {
-                                Spacer(Modifier.height(4.dp))
-                                Button(
-                                    onClick = {
-                                        DownloadHub.enqueueMany(context, results, DownloadMode.AUDIO)
-                                    },
-                                    modifier = Modifier.height(36.dp),
-                                    contentPadding = PaddingValues(horizontal = 12.dp)
-                                ) {
-                                    Text("Download all (${results.size}) as audio")
-                                }
-                            }
                         }
-                    }
-                    items(results, key = { "r:" + it.url }) { item ->
-                        val previewActive = previewKey == item.url
-                        ResultRow(
-                            item = item,
-                            selected = item.url in selected,
-                            queuedStatus = DownloadHub.statusFor(item.url),
-                            preview = PreviewRowState(
-                                active = previewActive,
-                                loading = previewActive && previewLoading,
-                                playing = previewActive && previewPlaying,
-                                error = if (previewActive) previewError else null,
-                                progress = if (previewActive) previewProgress else 0f
-                            ),
-                            onToggle = {
-                                selected = if (item.url in selected) {
-                                    selected - item.url
-                                } else {
-                                    selected + item.url
-                                }
-                            },
-                            onPreview = { togglePreview(item) },
-                            onDownload = { choiceItem = item }
-                        )
-                    }
-                }
-                if (history.isNotEmpty()) {
-                    item(key = "history-title") {
-                        Text("History", style = MaterialTheme.typography.titleMedium)
-                    }
-                    itemsIndexed(history, key = { index, h -> "h:$index:${h.date}" }) { index, h ->
-                        HistoryRow(
-                            entry = h,
-                            isPlaying = playingKey == "h:$index:${h.date}",
-                            onPlay = { togglePlay("h:$index:${h.date}", h.ref) }
-                        )
+                        items(shownResults, key = { "r:" + it.url }) { item ->
+                            val previewActive = previewKey == item.url
+                            ResultRow(
+                                item = item,
+                                state = ResultRowState(
+                                    selected = item.url in selected,
+                                    queuedStatus = DownloadHub.statusFor(item.url),
+                                    preview = PreviewRowState(
+                                        active = previewActive,
+                                        loading = previewActive && previewLoading,
+                                        playing = previewActive && previewPlaying,
+                                        error = if (previewActive) previewError else null,
+                                        progress = if (previewActive) previewProgress else 0f
+                                    ),
+                                    compact = settings.compactList
+                                ),
+                                actions = ResultRowActions(
+                                    onToggle = {
+                                        selected = if (item.url in selected) {
+                                            selected - item.url
+                                        } else {
+                                            selected + item.url
+                                        }
+                                    },
+                                    onPreview = {
+                                        if (item.kind == "playlist") {
+                                            query = item.url
+                                            runSearch(item.url)
+                                        } else {
+                                            togglePreview(item)
+                                        }
+                                    },
+                                    onDownload = {
+                                        if (item.kind == "playlist") {
+                                            query = item.url
+                                            runSearch(item.url)
+                                        } else {
+                                            choiceItem = item
+                                        }
+                                    },
+                                    onShare = { shareText(context, item.url) }
+                                )
+                            )
+                        }
                     }
                 }
             }
+        }
 
-            Text(
-                "Personal use only.",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 8.dp)
+        val activePreview = previewItem
+        val activeQueue = if (playingKey != null) {
+            queue.firstOrNull { "q:${it.key}" == playingKey }
+        } else {
+            null
+        }
+        if (previewKey != null || playingKey != null) {
+            MiniPlayerBar(
+                title = activePreview?.title ?: activeQueue?.song?.title ?: nowPlayingTitle,
+                subtitle = if (previewKey != null) "Preview" else "Playing",
+                progress = if (previewKey != null) previewProgress else 1f,
+                isPreview = previewKey != null,
+                onStop = {
+                    if (previewKey != null) {
+                        stopPreview()
+                    } else {
+                        player.stop()
+                        playingKey = null
+                    }
+                }
             )
         }
+
+        Text(
+            "Personal use only.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(vertical = 6.dp)
+        )
     }
 
     choiceItem?.let { item ->
         DownloadChoiceDialog(
-            title = item.title,
-            onPick = { mode ->
+            item = item,
+            onPick = { options ->
                 choiceItem = null
-                queueItem(item, mode)
+                requestQueue(item, options)
             },
             onDismiss = { choiceItem = null }
         )
+    }
+
+    duplicateRequest?.let { pair ->
+        val item = pair.first
+        val options = pair.second
+        AlertDialog(
+            onDismissRequest = { duplicateRequest = null },
+            title = { Text("Already in your downloads?") },
+            text = {
+                Text(
+                    "You already saved \"${DownloadHub.history.firstOrNull { it.url == item.url || it.title.equals(item.title, ignoreCase = true) }?.title ?: item.title}\". Download it again?",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    duplicateRequest = null
+                    enqueueNow(item, options)
+                }) {
+                    Text("Download anyway")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { duplicateRequest = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (batchRenameOpen) {
+        BatchRenameDialog(
+            entries = queue.filter { it.status == QueueStatus.QUEUED || it.status == QueueStatus.PAUSED },
+            onApply = { names ->
+                for ((key, name) in names) DownloadHub.renameQueued(key, name)
+                batchRenameOpen = false
+            },
+            onDismiss = { batchRenameOpen = false }
+        )
+    }
+}
+
+private fun filterResults(
+    results: List<SongResult>,
+    filter: String,
+    mode: String,
+    query: String,
+    isCollection: Boolean
+): List<SongResult> {
+    var list = results
+    list = when (filter) {
+        "songs" -> if (isCollection) list.filter { it.kind != "playlist" } else list.filter { it.kind == "audio" && it.duration in 0..1799 }
+        "videos" -> if (isCollection) list.filter { it.kind != "playlist" } else list.filter { it.kind == "video" && it.duration in 0..1799 }
+        "playlists" -> if (isCollection) list else list.filter { it.kind == "playlist" }
+        "long" -> list.filter { it.duration >= 1800 }
+        else -> list
+    }
+    if (mode == "artist") {
+        val q = query.trim()
+        list = list.filter { it.uploader.contains(q, ignoreCase = true) }
+    }
+    return list
+}
+
+private fun shareText(context: Context, text: String) {
+    if (text.isBlank()) return
+    try {
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        context.startActivity(Intent.createChooser(intent, "Share"))
+    } catch (_: Exception) {
+    }
+}
+
+@Composable
+private fun TabButton(label: String, selected: Boolean, onClick: () -> Unit) {
+    if (selected) {
+        Button(
+            onClick = onClick,
+            contentPadding = PaddingValues(horizontal = 12.dp),
+            modifier = Modifier.height(34.dp)
+        ) {
+            Text(label)
+        }
+    } else {
+        TextButton(
+            onClick = onClick,
+            contentPadding = PaddingValues(horizontal = 10.dp),
+            modifier = Modifier.height(34.dp)
+        ) {
+            Text(label)
+        }
+    }
+}
+
+@Composable
+private fun ChipButton(label: String, selected: Boolean, onClick: () -> Unit) {
+    if (selected) {
+        Button(
+            onClick = onClick,
+            contentPadding = PaddingValues(horizontal = 10.dp),
+            modifier = Modifier.padding(horizontal = 3.dp).height(30.dp)
+        ) {
+            Text(label, style = MaterialTheme.typography.labelSmall)
+        }
+    } else {
+        OutlinedButton(
+            onClick = onClick,
+            contentPadding = PaddingValues(horizontal = 10.dp),
+            modifier = Modifier.padding(horizontal = 3.dp).height(30.dp)
+        ) {
+            Text(label, style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}
+
+@Composable
+private fun RecentSearches(recent: List<String>, onPick: (String) -> Unit, onClear: () -> Unit) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "Recent searches",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = onClear, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                Text("Clear", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+        ) {
+            for (text in recent.take(8)) {
+                OutlinedButton(
+                    onClick = { onPick(text) },
+                    contentPadding = PaddingValues(horizontal = 10.dp),
+                    modifier = Modifier.padding(horizontal = 3.dp).height(32.dp)
+                ) {
+                    Text(text, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QueueHeader(
+    queue: List<QueueEntry>,
+    onResumeAll: () -> Unit,
+    onBatchRename: () -> Unit,
+    onClearDone: () -> Unit
+) {
+    val pausedOrFailed = queue.any { it.status == QueueStatus.PAUSED || it.status == QueueStatus.FAILED }
+    val queued = queue.any { it.status == QueueStatus.QUEUED || it.status == QueueStatus.PAUSED }
+    val done = queue.any { it.status == QueueStatus.DONE || it.status == QueueStatus.FAILED }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "Download queue",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f)
+            )
+            if (pausedOrFailed) {
+                TextButton(
+                    onClick = onResumeAll,
+                    contentPadding = PaddingValues(horizontal = 6.dp)
+                ) {
+                    Text("Resume all", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (queued) {
+                TextButton(
+                    onClick = onBatchRename,
+                    contentPadding = PaddingValues(horizontal = 6.dp)
+                ) {
+                    Text("Batch rename", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+            if (done) {
+                TextButton(
+                    onClick = onClearDone,
+                    contentPadding = PaddingValues(horizontal = 6.dp)
+                ) {
+                    Text("Clear done", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibraryTab(
+    modifier: Modifier,
+    history: List<HistoryEntry>,
+    sort: String,
+    onSortChange: (String) -> Unit,
+    playingKey: String?,
+    compact: Boolean,
+    previews: List<SongResult>,
+    onPlay: (String, String, String) -> Unit,
+    onShare: (HistoryEntry) -> Unit,
+    onPreviewBack: (SongResult) -> Unit,
+    onClearPreviews: () -> Unit
+) {
+    Column(modifier = modifier) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "Sort:",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            ChipButton("Newest", sort == "newest") { onSortChange("newest") }
+            ChipButton("Largest", sort == "largest") { onSortChange("largest") }
+            ChipButton("By source", sort == "source") { onSortChange("source") }
+        }
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 8.dp),
+            contentPadding = PaddingValues(bottom = 8.dp)
+        ) {
+            item(key = "lib-stats") {
+                Text(
+                    "${history.size} saved · ${formatByteSize(history.sumOf { it.size })}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (history.isEmpty()) {
+                item(key = "lib-empty") {
+                    Text(
+                        "Nothing saved yet. Downloads show up here and play offline.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            itemsIndexed(history, key = { index, h -> "lib:$index:${h.date}" }) { _, h ->
+                val key = "lib:${h.ref}:${h.date}"
+                HistoryRow(
+                    entry = h,
+                    isPlaying = playingKey == key,
+                    compact = compact,
+                    onPlay = { onPlay(key, h.ref, h.title) },
+                    onShare = { onShare(h) },
+                    showCount = 0
+                )
+            }
+            if (previews.isNotEmpty()) {
+                item(key = "previews-title") {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Last previews (${previews.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = onClearPreviews) {
+                            Text("Clear", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+                items(previews, key = { "pv:" + it.url }) { item ->
+                    PreviewHistoryRow(item = item, onPlay = { onPreviewBack(item) })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FavoritesTab(
+    modifier: Modifier,
+    favorites: List<HistoryEntry>,
+    playingKey: String?,
+    compact: Boolean,
+    onPlay: (String, String, String) -> Unit,
+    onShare: (HistoryEntry) -> Unit
+) {
+    LazyColumn(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 8.dp),
+        contentPadding = PaddingValues(bottom = 8.dp)
+    ) {
+        if (favorites.isEmpty()) {
+            item(key = "fav-empty") {
+                Text(
+                    "Favorites are things you grabbed more than once. Nothing here yet.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        itemsIndexed(favorites, key = { index, h -> "fav:$index:${h.date}" }) { _, h ->
+            val key = "fav:${h.ref}:${h.date}"
+            HistoryRow(
+                entry = h,
+                isPlaying = playingKey == key,
+                compact = compact,
+                onPlay = { onPlay(key, h.ref, h.title) },
+                onShare = { onShare(h) },
+                showCount = favoriteCounts(DownloadHub.history)[favoriteKey(h)] ?: 0
+            )
+        }
+    }
+}
+
+@Composable
+private fun PreviewHistoryRow(item: SongResult, onPlay: () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Row(
+            modifier = Modifier.padding(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    item.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val meta = listOfNotNull(
+                    item.source.takeIf { it.isNotBlank() },
+                    item.uploader.takeIf { it.isNotBlank() },
+                    formatDuration(item.duration).takeIf { it.isNotBlank() }
+                ).joinToString(" · ")
+                if (meta.isNotBlank()) {
+                    Text(
+                        meta,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            TextButton(
+                onClick = onPlay,
+                modifier = Modifier.height(34.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp)
+            ) {
+                Text("Play")
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiniPlayerBar(
+    title: String,
+    subtitle: String,
+    progress: Float,
+    isPreview: Boolean,
+    onStop: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        title.ifBlank { "Playing" },
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                TextButton(
+                    onClick = onStop,
+                    modifier = Modifier.height(34.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp)
+                ) {
+                    Text("Stop")
+                }
+            }
+            if (isPreview) {
+                LinearProgressIndicator(
+                    progress = { progress.coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                )
+            }
+        }
     }
 }
 
 @Composable
 private fun DownloadChoiceDialog(
-    title: String,
-    onPick: (DownloadMode) -> Unit,
+    item: SongResult,
+    onPick: (DownloadOptions) -> Unit,
     onDismiss: () -> Unit
 ) {
+    var name by remember { mutableStateOf("") }
+    var clipStart by remember { mutableStateOf("") }
+    var clipEnd by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(item.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
         },
         text = {
-            Text(
-                "Download as audio (saved as mp3 with tags) or as video (muxed mp4 up to 720p)?",
-                style = MaterialTheme.typography.bodyMedium
-            )
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    "Download as audio (mp3 with tags) or video (mp4 up to 720p)? Rename or cut a clip first if you want.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Save as (optional)") },
+                    placeholder = { Text(item.title) },
+                    singleLine = true
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = clipStart,
+                        onValueChange = { clipStart = it },
+                        modifier = Modifier.weight(1f),
+                        label = { Text("Clip start") },
+                        placeholder = { Text("0:00") },
+                        singleLine = true
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    OutlinedTextField(
+                        value = clipEnd,
+                        onValueChange = { clipEnd = it },
+                        modifier = Modifier.weight(1f),
+                        label = { Text("Clip end") },
+                        placeholder = { Text("end") },
+                        singleLine = true
+                    )
+                }
+                Text(
+                    "Leave clip empty for the whole file. Times like 1:30 or 90.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         },
         confirmButton = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Button(onClick = { onPick(DownloadMode.AUDIO) }) {
+                Button(onClick = {
+                    onPick(
+                        DownloadOptions(
+                            DownloadMode.AUDIO,
+                            name.trim(),
+                            parseTimeInput(clipStart),
+                            parseTimeInput(clipEnd)
+                        )
+                    )
+                }) {
                     Text("Audio")
                 }
                 Spacer(Modifier.width(8.dp))
-                OutlinedButton(onClick = { onPick(DownloadMode.VIDEO) }) {
+                OutlinedButton(onClick = {
+                    onPick(
+                        DownloadOptions(
+                            DownloadMode.VIDEO,
+                            name.trim(),
+                            parseTimeInput(clipStart),
+                            parseTimeInput(clipEnd)
+                        )
+                    )
+                }) {
                     Text("Video")
                 }
             }
@@ -513,33 +1265,71 @@ private fun DownloadChoiceDialog(
 }
 
 @Composable
+private fun BatchRenameDialog(
+    entries: List<QueueEntry>,
+    onApply: (Map<String, String>) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var names by remember {
+        mutableStateOf(entries.associate { it.key to (it.customName ?: it.song.title) })
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Batch rename") },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    "Names for the files waiting in the queue. The extension is added when saving.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Spacer(Modifier.height(6.dp))
+                for (entry in entries) {
+                    OutlinedTextField(
+                        value = names[entry.key].orEmpty(),
+                        onValueChange = { updated ->
+                            names = names.toMutableMap().apply { put(entry.key, updated) }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onApply(names) }, enabled = entries.isNotEmpty()) {
+                Text("Apply")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
 private fun QueueRow(
     entry: QueueEntry,
-    isPlaying: Boolean,
-    canUp: Boolean,
-    canDown: Boolean,
-    onPause: () -> Unit,
-    onResume: () -> Unit,
-    onCancel: () -> Unit,
-    onRetry: () -> Unit,
-    onPlay: () -> Unit,
-    onUp: () -> Unit,
-    onDown: () -> Unit
+    state: QueueRowState,
+    actions: QueueRowActions
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
-        Column(modifier = Modifier.padding(10.dp)) {
+        Column(modifier = Modifier.padding(if (state.compact) 6.dp else 10.dp)) {
             Text(
-                entry.song.title,
+                entry.customName?.takeIf { it.isNotBlank() } ?: entry.song.title,
                 style = MaterialTheme.typography.bodyMedium,
-                maxLines = 2,
+                maxLines = if (state.compact) 1 else 2,
                 overflow = TextOverflow.Ellipsis
             )
             val meta = listOfNotNull(
                 if (entry.mode == DownloadMode.VIDEO) "Video" else "Audio",
-                entry.song.uploader.takeIf { it.isNotBlank() },
+                entry.song.source.takeIf { it.isNotBlank() },
+                if (entry.clipStartSec > 0 || entry.clipEndSec > 0) "clip" else null,
                 entry.message
             ).joinToString(" · ")
             if (meta.isNotEmpty()) {
@@ -547,12 +1337,12 @@ private fun QueueRow(
                     meta,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 3,
+                    maxLines = if (state.compact) 1 else 3,
                     overflow = TextOverflow.Ellipsis
                 )
             }
             if (entry.status == QueueStatus.DOWNLOADING) {
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(4.dp))
                 val p = entry.progress
                 if (p > 0f) {
                     LinearProgressIndicator(
@@ -562,22 +1352,25 @@ private fun QueueRow(
                 } else {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(4.dp))
             } else {
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(4.dp))
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.horizontalScroll(rememberScrollState())
+            ) {
                 if (entry.status == QueueStatus.QUEUED) {
                     TextButton(
-                        onClick = onUp,
-                        enabled = canUp,
+                        onClick = actions.onUp,
+                        enabled = state.canUp,
                         contentPadding = PaddingValues(horizontal = 6.dp)
                     ) {
                         Text("↑")
                     }
                     TextButton(
-                        onClick = onDown,
-                        enabled = canDown,
+                        onClick = actions.onDown,
+                        enabled = state.canDown,
                         contentPadding = PaddingValues(horizontal = 6.dp)
                     ) {
                         Text("↓")
@@ -586,67 +1379,75 @@ private fun QueueRow(
                 when (entry.status) {
                     QueueStatus.QUEUED -> {
                         Button(
-                            onClick = onCancel,
-                            modifier = Modifier.height(36.dp),
-                            contentPadding = PaddingValues(horizontal = 14.dp)
+                            onClick = actions.onCancel,
+                            modifier = Modifier.height(34.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp)
                         ) {
                             Text("Cancel")
                         }
                     }
                     QueueStatus.DOWNLOADING -> {
                         Button(
-                            onClick = onPause,
-                            modifier = Modifier.height(36.dp),
-                            contentPadding = PaddingValues(horizontal = 14.dp)
+                            onClick = actions.onPause,
+                            modifier = Modifier.height(34.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp)
                         ) {
                             Text("Pause")
                         }
                         Spacer(Modifier.width(6.dp))
-                        TextButton(onClick = onCancel) {
+                        TextButton(onClick = actions.onCancel) {
                             Text("Cancel")
                         }
                     }
                     QueueStatus.PAUSED -> {
                         Button(
-                            onClick = onResume,
-                            modifier = Modifier.height(36.dp),
-                            contentPadding = PaddingValues(horizontal = 14.dp)
+                            onClick = actions.onResume,
+                            modifier = Modifier.height(34.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp)
                         ) {
                             Text("Resume")
                         }
                         Spacer(Modifier.width(6.dp))
-                        TextButton(onClick = onCancel) {
+                        TextButton(onClick = actions.onCancel) {
                             Text("Cancel")
                         }
                     }
                     QueueStatus.FAILED -> {
                         Button(
-                            onClick = onRetry,
-                            modifier = Modifier.height(36.dp),
-                            contentPadding = PaddingValues(horizontal = 14.dp)
+                            onClick = actions.onRetry,
+                            modifier = Modifier.height(34.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp)
                         ) {
                             Text("Retry")
                         }
                         Spacer(Modifier.width(6.dp))
-                        TextButton(onClick = onCancel) {
+                        TextButton(onClick = actions.onCancel) {
                             Text("Remove")
                         }
                     }
                     QueueStatus.DONE -> {
                         Button(
-                            onClick = onPlay,
-                            modifier = Modifier.height(36.dp),
-                            contentPadding = PaddingValues(horizontal = 14.dp)
+                            onClick = actions.onPlay,
+                            modifier = Modifier.height(34.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp)
                         ) {
-                            Text(if (isPlaying) "Stop" else "Play")
+                            Text(if (state.isPlaying) "Stop" else "Play")
                         }
                         Spacer(Modifier.width(6.dp))
-                        TextButton(onClick = onCancel) {
+                        if (entry.mode == DownloadMode.VIDEO) {
+                            TextButton(
+                                onClick = actions.onConvert,
+                                enabled = !state.converting
+                            ) {
+                                Text(if (state.converting) "Converting…" else "To MP3")
+                            }
+                        }
+                        TextButton(onClick = actions.onCancel) {
                             Text("Remove")
                         }
                     }
                     else -> {
-                        TextButton(onClick = onCancel) {
+                        TextButton(onClick = actions.onCancel) {
                             Text("Remove")
                         }
                     }
@@ -659,40 +1460,41 @@ private fun QueueRow(
 @Composable
 private fun ResultRow(
     item: SongResult,
-    selected: Boolean,
-    queuedStatus: QueueStatus?,
-    preview: PreviewRowState,
-    onToggle: () -> Unit,
-    onPreview: () -> Unit,
-    onDownload: () -> Unit
+    state: ResultRowState,
+    actions: ResultRowActions
 ) {
+    val preview = state.preview
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Row(
-            modifier = Modifier.padding(8.dp),
+            modifier = Modifier.padding(if (state.compact) 5.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Checkbox(checked = selected, onCheckedChange = { onToggle() })
+            Checkbox(checked = state.selected, onCheckedChange = { actions.onToggle() })
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     item.title,
                     style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 2,
+                    maxLines = if (state.compact) 1 else 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 val meta = buildString {
-                    val source = sourceLabelForUrl(item.url)
+                    val source = item.source.ifBlank { sourceLabelForUrl(item.url) }
                     if (source.isNotBlank()) append(source)
                     if (item.uploader.isNotBlank()) {
                         if (isNotEmpty()) append(" · ")
                         append(item.uploader)
                     }
-                    val dur = fmtDuration(item.duration)
+                    val dur = formatDuration(item.duration)
                     if (dur.isNotEmpty()) {
                         if (isNotEmpty()) append(" · ")
                         append(dur)
+                    }
+                    if (item.kind == "playlist") {
+                        if (isNotEmpty()) append(" · ")
+                        append("playlist")
                     }
                 }
                 if (meta.isNotEmpty()) {
@@ -735,31 +1537,38 @@ private fun ResultRow(
                     }
                 }
             }
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(4.dp))
             TextButton(
-                onClick = onPreview,
-                modifier = Modifier.height(36.dp),
+                onClick = actions.onPreview,
+                modifier = Modifier.height(34.dp),
                 contentPadding = PaddingValues(horizontal = 6.dp)
             ) {
                 Text(if (preview.loading || preview.playing) "Stop" else "Play")
             }
-            Spacer(Modifier.width(2.dp))
-            val label = when (queuedStatus) {
-                QueueStatus.QUEUED -> "Queued"
-                QueueStatus.DOWNLOADING -> "Downloading"
-                QueueStatus.PAUSED -> "Paused"
-                QueueStatus.DONE -> "Downloaded"
-                QueueStatus.FAILED -> "Retry"
+            TextButton(
+                onClick = actions.onShare,
+                modifier = Modifier.height(34.dp),
+                contentPadding = PaddingValues(horizontal = 6.dp)
+            ) {
+                Text("Share")
+            }
+            val label = when {
+                item.kind == "playlist" -> "Open"
+                state.queuedStatus == QueueStatus.QUEUED -> "Queued"
+                state.queuedStatus == QueueStatus.DOWNLOADING -> "Downloading"
+                state.queuedStatus == QueueStatus.PAUSED -> "Paused"
+                state.queuedStatus == QueueStatus.DONE -> "Downloaded"
+                state.queuedStatus == QueueStatus.FAILED -> "Retry"
                 else -> "Download"
             }
-            val blocked = queuedStatus == QueueStatus.QUEUED ||
-                queuedStatus == QueueStatus.DOWNLOADING ||
-                queuedStatus == QueueStatus.PAUSED
+            val blocked = state.queuedStatus == QueueStatus.QUEUED ||
+                state.queuedStatus == QueueStatus.DOWNLOADING ||
+                state.queuedStatus == QueueStatus.PAUSED
             Button(
-                onClick = onDownload,
+                onClick = actions.onDownload,
                 enabled = !blocked,
-                modifier = Modifier.height(36.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp)
+                modifier = Modifier.height(34.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp)
             ) {
                 Text(label)
             }
@@ -771,55 +1580,57 @@ private fun ResultRow(
 private fun HistoryRow(
     entry: HistoryEntry,
     isPlaying: Boolean,
-    onPlay: () -> Unit
+    compact: Boolean,
+    onPlay: () -> Unit,
+    onShare: () -> Unit,
+    showCount: Int
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Row(
-            modifier = Modifier.padding(10.dp),
+            modifier = Modifier.padding(if (compact) 6.dp else 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     entry.title,
                     style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 2,
+                    maxLines = if (compact) 1 else 2,
                     overflow = TextOverflow.Ellipsis
                 )
+                val meta = buildString {
+                    append(entrySource(entry))
+                    if (entry.size > 0) append(" · ").append(formatByteSize(entry.size))
+                    if (entry.date > 0) append(" · ").append(formatShortWhen(entry.date))
+                    if (showCount > 1) append(" · saved $showCount times")
+                }
                 Text(
-                    "${entry.path} · ${fmtDate(entry.date)} · ${formatByteSize(entry.size)}",
+                    meta,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(4.dp))
+            if (entry.url.isNotBlank()) {
+                TextButton(
+                    onClick = onShare,
+                    modifier = Modifier.height(34.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp)
+                ) {
+                    Text("Share")
+                }
+            }
             Button(
                 onClick = onPlay,
-                modifier = Modifier.height(36.dp),
-                contentPadding = PaddingValues(horizontal = 14.dp)
+                modifier = Modifier.height(34.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp)
             ) {
                 Text(if (isPlaying) "Stop" else "Play")
             }
         }
-    }
-}
-
-private fun fmtDate(millis: Long): String {
-    return SimpleDateFormat("d MMM yyyy, HH:mm", Locale.getDefault()).format(Date(millis))
-}
-
-private fun fmtDuration(seconds: Long): String {
-    if (seconds <= 0) return ""
-    val h = seconds / 3600
-    val m = (seconds % 3600) / 60
-    val s = seconds % 60
-    return if (h > 0) {
-        String.format(Locale.US, "%d:%02d:%02d", h, m, s)
-    } else {
-        String.format(Locale.US, "%d:%02d", m, s)
     }
 }

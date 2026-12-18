@@ -13,6 +13,7 @@ import org.schabi.newpipe.extractor.StreamingService
 import org.schabi.newpipe.extractor.channel.ChannelInfo
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo
 import org.schabi.newpipe.extractor.playlist.PlaylistInfo
+import org.schabi.newpipe.extractor.playlist.PlaylistInfoItem
 import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
@@ -99,12 +100,23 @@ private fun describeError(e: Exception): String {
     return base
 }
 
-private fun toSong(item: StreamInfoItem): SongResult {
+fun kindForDuration(durationSec: Long, audioOnlySource: Boolean): String {
+    if (audioOnlySource) return "audio"
+    if (durationSec >= 1800L) return "video"
+    if (durationSec in 1..599L) return "audio"
+    return "video"
+}
+
+private fun toSong(item: StreamInfoItem, option: SourceOption): SongResult {
+    val dur = item.duration
+    val audioOnly = option == SourceOption.SOUNDCLOUD || option == SourceOption.BANDCAMP
     return SongResult(
         url = item.url,
         title = item.name ?: "Untitled",
         uploader = item.uploaderName ?: "",
-        duration = item.duration
+        duration = dur,
+        kind = kindForDuration(dur, audioOnly),
+        source = option.label
     )
 }
 
@@ -124,7 +136,7 @@ private fun searchOne(option: SourceOption, query: String, limit: Int): OneSourc
         val items = info.relatedItems.orEmpty()
             .filterIsInstance<StreamInfoItem>()
             .take(limit)
-            .map { toSong(it) }
+            .map { toSong(it, option) }
         if (items.isEmpty()) {
             OneSource(option, emptyList(), err)
         } else {
@@ -198,7 +210,7 @@ private fun spotifyTrackTitle(trackUrl: String): String? {
     }
 }
 
-private fun looksLikeLink(text: String): Boolean {
+internal fun looksLikeLink(text: String): Boolean {
     val t = text.trim().lowercase()
     if (t.startsWith("http://") || t.startsWith("https://")) return true
     if (t.contains(" ")) return false
@@ -233,7 +245,7 @@ private fun linkResults(text: String): SearchOutcome {
             val items = info.relatedItems.orEmpty()
                 .filterIsInstance<StreamInfoItem>()
                 .take(100)
-                .map { toSong(it) }
+                .map { toSong(it, option) }
             val err = errorText(info)
             return if (items.isEmpty()) {
                 SearchOutcome(emptyList(), err ?: "No videos in that playlist")
@@ -255,7 +267,7 @@ private fun linkResults(text: String): SearchOutcome {
             val items = tabInfo.relatedItems.orEmpty()
                 .filterIsInstance<StreamInfoItem>()
                 .take(100)
-                .map { toSong(it) }
+                .map { toSong(it, option) }
             val err = errorText(tabInfo)
             return if (items.isEmpty()) {
                 SearchOutcome(emptyList(), err ?: "No videos on that channel")
@@ -270,7 +282,12 @@ private fun linkResults(text: String): SearchOutcome {
                 url = info.url,
                 title = info.name ?: "Untitled",
                 uploader = info.uploaderName ?: "",
-                duration = info.duration
+                duration = info.duration,
+                kind = kindForDuration(
+                    info.duration,
+                    option == SourceOption.SOUNDCLOUD || option == SourceOption.BANDCAMP
+                ),
+                source = option.label
             )
             return SearchOutcome(listOf(item), null)
         }
@@ -323,4 +340,56 @@ suspend fun searchAll(text: String, enabled: Set<String>): SearchOutcome {
         else -> null
     }
     return SearchOutcome(merged, note)
+}
+
+/**
+ * Search playlists across the enabled sources. YouTube accepts the "playlists"
+ * content filter; other services ignore unknown filters or throw, and their
+ * errors are collected into the note like a normal search.
+ */
+suspend fun searchPlaylists(text: String, enabled: Set<String>): SearchOutcome = coroutineScope {
+    ensureNewPipe()
+    val query = text.trim()
+    if (query.isEmpty()) return@coroutineScope SearchOutcome(emptyList(), "Type something to search playlists")
+    val chosen = SourceOption.values().filter { it.id in enabled }
+    val options = if (chosen.isEmpty()) listOf(SourceOption.YOUTUBE) else chosen
+    val parts = options.map { option ->
+        async(Dispatchers.IO) {
+            try {
+                val service = serviceFor(option)
+                val extractor = service.getSearchExtractor(query, listOf("playlists"), "")
+                extractor.fetchPage()
+                val info = SearchInfo.getInfo(extractor)
+                val err = errorText(info)
+                val lists = info.relatedItems.orEmpty()
+                    .filterIsInstance<PlaylistInfoItem>()
+                val mapped = lists.take(20).map { pl ->
+                    SongResult(
+                        url = pl.url,
+                        title = pl.name ?: "Untitled playlist",
+                        uploader = pl.uploaderName ?: "",
+                        duration = 0,
+                        kind = "playlist",
+                        source = option.label
+                    )
+                }
+                OneSource(option, mapped, if (mapped.isEmpty()) err else null)
+            } catch (e: Exception) {
+                OneSource(option, emptyList(), describeError(e))
+            }
+        }
+    }.awaitAll()
+    val merged = mergeInterleaved(parts, 20)
+    val failures = parts.mapNotNull { r ->
+        if (r.error != null) {
+            if (parts.size == 1) r.error else "${r.option.label}: ${r.error}"
+        } else null
+    }
+    val note = when {
+        merged.isEmpty() && failures.isNotEmpty() -> failures.joinToString("\n")
+        merged.isEmpty() -> "No playlists found"
+        failures.isNotEmpty() -> "Some sources failed: ${failures.joinToString(" · ")}"
+        else -> null
+    }
+    SearchOutcome(merged, note)
 }

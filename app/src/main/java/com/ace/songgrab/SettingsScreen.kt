@@ -5,9 +5,11 @@ import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -38,9 +41,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import kotlin.math.atan2
+import kotlin.math.hypot
 
 private val ACCENT_COLORS = listOf(
     0xFF4ADE80L,
@@ -62,6 +69,10 @@ fun SettingsScreen(
     val folderLabel = folderLabelFor(context, folderUri)
     val prefs = remember { context.getSharedPreferences("songgrab", Context.MODE_PRIVATE) }
     var showAddOns by remember { mutableStateOf(false) }
+    var showDebug by remember { mutableStateOf(false) }
+    var showStats by remember { mutableStateOf(false) }
+    var showAbout by remember { mutableStateOf(false) }
+    var showWheel by remember { mutableStateOf(false) }
     var sources by remember { mutableStateOf(loadEnabledSources(prefs)) }
 
     val picker = rememberLauncherForActivityResult(
@@ -87,8 +98,27 @@ fun SettingsScreen(
                 sources = updated
                 saveEnabledSources(prefs, updated)
             },
+            peertubeServer = settings.peertubeServer,
+            onPeertubeServerChange = { onSettingsChange(settings.copy(peertubeServer = it)) },
+            jamendoClientId = settings.jamendoClientId,
+            onJamendoChange = { onSettingsChange(settings.copy(jamendoClientId = it)) },
             onBack = { showAddOns = false }
         )
+        return
+    }
+    if (showDebug) {
+        BackHandler { showDebug = false }
+        DebugScreen(onBack = { showDebug = false })
+        return
+    }
+    if (showStats) {
+        BackHandler { showStats = false }
+        StatsScreen(onBack = { showStats = false })
+        return
+    }
+    if (showAbout) {
+        BackHandler { showAbout = false }
+        AboutScreen(onBack = { showAbout = false })
         return
     }
 
@@ -127,7 +157,7 @@ fun SettingsScreen(
         Spacer(Modifier.height(16.dp))
         Text("Accent colour", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             for (color in ACCENT_COLORS) {
                 val selected = settings.accent == color
                 Box(
@@ -147,6 +177,25 @@ fun SettingsScreen(
                         .clickable { onSettingsChange(settings.copy(accent = color)) }
                 )
             }
+        }
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(
+            onClick = { showWheel = !showWheel },
+            contentPadding = PaddingValues(horizontal = 14.dp)
+        ) {
+            Text(if (showWheel) "Hide colour wheel" else "Custom colour")
+        }
+        if (showWheel) {
+            Spacer(Modifier.height(8.dp))
+            ColorWheel(
+                current = settings.accent,
+                onPick = { picked -> onSettingsChange(settings.copy(accent = picked)) }
+            )
+            Text(
+                "Tap the wheel to pick any accent colour",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
 
         Spacer(Modifier.height(16.dp))
@@ -196,9 +245,41 @@ fun SettingsScreen(
         Spacer(Modifier.height(12.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("Wi-Fi only", style = MaterialTheme.typography.titleMedium)
+                Text("Compact list", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Only download when connected to Wi-Fi",
+                    "Smaller rows for small screens",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = settings.compactList,
+                onCheckedChange = { onSettingsChange(settings.copy(compactList = it)) }
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Auto play next preview", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "When a preview ends, play the next result",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = settings.autoPlayNext,
+                onCheckedChange = { onSettingsChange(settings.copy(autoPlayNext = it)) }
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Wi-Fi only queue", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Queue waits for Wi-Fi and pauses when you drop to mobile data",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -207,6 +288,27 @@ fun SettingsScreen(
                 checked = settings.wifiOnly,
                 onCheckedChange = { onSettingsChange(settings.copy(wifiOnly = it)) }
             )
+        }
+
+        Spacer(Modifier.height(16.dp))
+        Text("Subfolders", style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "Put saved files in a folder inside your save folder",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ChoiceButton("Off", settings.subfolderMode == "off") {
+                onSettingsChange(settings.copy(subfolderMode = "off"))
+            }
+            ChoiceButton("By source", settings.subfolderMode == "source") {
+                onSettingsChange(settings.copy(subfolderMode = "source"))
+            }
+            ChoiceButton("By artist", settings.subfolderMode == "artist") {
+                onSettingsChange(settings.copy(subfolderMode = "artist"))
+            }
         }
 
         Spacer(Modifier.height(16.dp))
@@ -250,6 +352,30 @@ fun SettingsScreen(
                 }
             }
         }
+
+        Spacer(Modifier.height(20.dp))
+        Text("App", style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = { showStats = true },
+                contentPadding = PaddingValues(horizontal = 12.dp)
+            ) {
+                Text("Stats")
+            }
+            OutlinedButton(
+                onClick = { showDebug = true },
+                contentPadding = PaddingValues(horizontal = 12.dp)
+            ) {
+                Text("Debug")
+            }
+            OutlinedButton(
+                onClick = { showAbout = true },
+                contentPadding = PaddingValues(horizontal = 12.dp)
+            ) {
+                Text("About")
+            }
+        }
         Spacer(Modifier.height(24.dp))
     }
 }
@@ -269,6 +395,49 @@ private fun ChoiceButton(label: String, selected: Boolean, onClick: () -> Unit) 
             contentPadding = PaddingValues(horizontal = 14.dp)
         ) {
             Text(label)
+        }
+    }
+}
+
+@Composable
+private fun ColorWheel(current: Long, onPick: (Long) -> Unit) {
+    val colors = listOf(
+        Color(0xFFFF0000),
+        Color(0xFFFFFF00),
+        Color(0xFF00FF00),
+        Color(0xFF00FFFF),
+        Color(0xFF0000FF),
+        Color(0xFFFF00FF),
+        Color(0xFFFF0000)
+    )
+    Box(
+        modifier = Modifier
+            .size(200.dp)
+            .clip(CircleShape)
+            .border(2.dp, Color(current), CircleShape),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(
+            modifier = Modifier
+                .size(196.dp)
+                .pointerInput(Unit) {
+                    detectTapGestures { offset ->
+                        val cx = size.width / 2f
+                        val cy = size.height / 2f
+                        val dx = offset.x - cx
+                        val dy = offset.y - cy
+                        val radius = size.width / 2f
+                        val dist = hypot(dx, dy)
+                        val sat = (dist / radius).coerceIn(0f, 1f)
+                        var deg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
+                        if (deg < 0f) deg += 360f
+                        val rgb = android.graphics.Color.HSVToColor(floatArrayOf(deg, sat, 1f))
+                        val picked = 0xFF000000L or (rgb.toLong() and 0xFFFFFFL)
+                        onPick(picked)
+                    }
+                }
+        ) {
+            drawCircle(brush = Brush.sweepGradient(colors))
         }
     }
 }
