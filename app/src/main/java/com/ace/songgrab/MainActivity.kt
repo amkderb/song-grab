@@ -582,7 +582,7 @@ private fun formatDuration(seconds: Long): String {
     }
 }
 
-private fun pickAudio(streams: List<AudioStream>): AudioStream? {
+internal fun pickAudio(streams: List<AudioStream>): AudioStream? {
     val usable = streams.filter { it.content.isNotBlank() }
     if (usable.isEmpty()) return null
     val m4a = usable.filter { it.format == MediaFormat.M4A }
