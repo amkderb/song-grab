@@ -3,8 +3,10 @@ package com.ace.songgrab
 import android.Manifest
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.MediaScannerConnection
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -56,6 +58,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.documentfile.provider.DocumentFile
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -111,23 +114,44 @@ private fun SongGrabScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
+    val prefs = remember { context.getSharedPreferences("songgrab", Context.MODE_PRIVATE) }
 
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<SongResult>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var pending by remember { mutableStateOf<SongResult?>(null) }
+    var folderUri by remember { mutableStateOf(prefs.getString("folder_uri", null)) }
+    var folderLabel by remember { mutableStateOf(folderLabelFor(context, folderUri)) }
     val progress = remember { mutableStateMapOf<String, Float>() }
     val status = remember { mutableStateMapOf<String, String>() }
+
+    val folderPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            } catch (_: Exception) {
+            }
+            folderUri = uri.toString()
+            prefs.edit().putString("folder_uri", uri.toString()).apply()
+            folderLabel = folderLabelFor(context, uri.toString())
+        }
+    }
 
     val startDownload: (SongResult) -> Unit = { item ->
         if (!progress.containsKey(item.url)) {
             progress[item.url] = 0f
             status[item.url] = "Preparing…"
+            val targetFolder = folderUri
             scope.launch {
                 try {
                     val savedName = withContext(Dispatchers.IO) {
-                        downloadSong(context, item) { pct ->
+                        downloadSong(context, item, targetFolder) { pct ->
                             withContext(Dispatchers.Main) {
                                 progress[item.url] = pct
                             }
@@ -135,7 +159,7 @@ private fun SongGrabScreen() {
                     }
                     progress.remove(item.url)
                     status[item.url] = "Saved: $savedName"
-                    Toast.makeText(context, "Saved to Downloads/songgrab", Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, "Saved: $savedName", Toast.LENGTH_LONG).show()
                 } catch (e: Exception) {
                     progress.remove(item.url)
                     val msg = e.message ?: e.javaClass.simpleName
@@ -242,6 +266,34 @@ private fun SongGrabScreen() {
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(
+                onClick = { folderPicker.launch(null) },
+                enabled = !searching
+            ) {
+                Text("Change folder")
+            }
+            Text(
+                "Save to: $folderLabel",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (!folderUri.isNullOrBlank()) {
+                TextButton(
+                    onClick = {
+                        folderUri = null
+                        prefs.edit().remove("folder_uri").apply()
+                        folderLabel = "Downloads/songgrab"
+                    }
+                ) {
+                    Text("Default")
+                }
             }
         }
 
@@ -367,6 +419,55 @@ private fun SongRow(
             }
         }
     }
+}
+
+private fun folderLabelFor(context: Context, uriString: String?): String {
+    if (uriString.isNullOrBlank()) return "Downloads/songgrab"
+    return try {
+        val doc = DocumentFile.fromTreeUri(context, Uri.parse(uriString))
+        doc?.name?.takeIf { it.isNotBlank() } ?: "Chosen folder"
+    } catch (e: Exception) {
+        "Chosen folder"
+    }
+}
+
+private fun chooseFreeName(tree: DocumentFile, name: String): String {
+    if (tree.findFile(name) == null) return name
+    val base = name.removeSuffix(".m4a")
+    var i = 2
+    while (true) {
+        val candidate = "$base ($i).m4a"
+        if (tree.findFile(candidate) == null) return candidate
+        i++
+    }
+}
+
+private suspend fun saveToTree(
+    context: Context,
+    folderUri: String,
+    name: String,
+    input: InputStream,
+    total: Long,
+    onProgress: suspend (Float) -> Unit
+): String {
+    val tree = DocumentFile.fromTreeUri(context, Uri.parse(folderUri))
+        ?: throw IOException("The chosen folder is not available")
+    if (!tree.canWrite()) throw IOException("No write access to the chosen folder")
+    val freeName = chooseFreeName(tree, name)
+    val doc = tree.createFile("audio/mp4", freeName)
+        ?: throw IOException("Cannot create the file in the chosen folder")
+    try {
+        val out = context.contentResolver.openOutputStream(doc.uri, "w")
+            ?: throw IOException("Cannot open the file for writing")
+        out.use { copyStream(input, it, total, onProgress) }
+    } catch (e: Exception) {
+        try {
+            doc.delete()
+        } catch (_: Exception) {
+        }
+        throw e
+    }
+    return doc.name ?: freeName
 }
 
 private fun isUrlLike(text: String): Boolean {
@@ -497,6 +598,7 @@ private suspend fun copyStream(
 private suspend fun downloadSong(
     context: Context,
     item: SongResult,
+    folderUri: String?,
     onProgress: suspend (Float) -> Unit
 ): String {
     val info = StreamInfo.getInfo(ServiceList.YouTube, item.url)
@@ -518,6 +620,13 @@ private suspend fun downloadSong(
         val code = conn.responseCode
         if (code !in 200..299) throw IOException("HTTP $code")
         val total = conn.contentLengthLong
+
+        if (!folderUri.isNullOrBlank()) {
+            val savedName = conn.inputStream.use { input ->
+                saveToTree(context, folderUri, safeName, input, total, onProgress)
+            }
+            return savedName
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val resolver = context.contentResolver
