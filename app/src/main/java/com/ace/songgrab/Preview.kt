@@ -303,7 +303,7 @@ fun describeErrorText(e: Exception): String {
 
 fun resolveAudioStreamUrl(item: SongResult): String {
     if (item.direct) return item.url
-    if (item.kind == "archive") return resolveDirectOrAddon(item)
+    if (item.kind == "peertube" || item.kind == "archive") return resolveDirectOrAddon(item)
     ensureNewPipe()
     val service = NewPipe.getServiceByUrl(item.url)
     val info = StreamInfo.getInfo(service, item.url)
