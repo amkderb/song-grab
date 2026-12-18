@@ -8,6 +8,9 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
@@ -17,6 +20,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -29,12 +35,57 @@ import java.io.File
 class DownloadService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var foregroundStarted = false
+    private var netCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onCreate() {
         super.onCreate()
         DownloadHub.bind(applicationContext)
         DownloadHub.serviceAlive = true
         createChannel()
+        registerNetworkWatch()
+    }
+
+    private fun registerNetworkWatch() {
+        try {
+            val cm = getSystemService(ConnectivityManager::class.java)
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    onNetworkState(caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))
+                }
+
+                override fun onLost(network: Network) {
+                    onNetworkState(false)
+                }
+            }
+            cm.registerDefaultNetworkCallback(cb)
+            netCallback = cb
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun onNetworkState(onWifi: Boolean) {
+        val prefs = getSharedPreferences("songgrab", Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("wifi_only", false)) return
+        if (onWifi) {
+            var any = false
+            for (i in DownloadHub.queue.indices) {
+                val e = DownloadHub.queue[i]
+                if (e.status == QueueStatus.PAUSED && e.message?.contains("Wi-Fi", ignoreCase = true) == true) {
+                    DownloadHub.queue[i] = e.copy(status = QueueStatus.QUEUED, message = "Queued")
+                    any = true
+                }
+            }
+            if (any) {
+                DownloadHub.persist()
+                DownloadService.start(applicationContext)
+            }
+        } else {
+            val current = DownloadHub.currentDownloading()
+            if (current != null) {
+                DownloadHub.update(current.key) { it.copy(message = "Paused: waiting for Wi-Fi") }
+                DownloadHub.controls[current.key]?.pauseRequested = true
+            }
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -74,6 +125,13 @@ class DownloadService : Service() {
     }
 
     override fun onDestroy() {
+        try {
+            netCallback?.let { cb ->
+                val cm = getSystemService(ConnectivityManager::class.java)
+                cm.unregisterNetworkCallback(cb)
+            }
+        } catch (_: Exception) {
+        }
         scope.cancel()
         foregroundStarted = false
         DownloadHub.serviceAlive = false
@@ -110,7 +168,6 @@ class DownloadService : Service() {
             }
             foregroundStarted = true
         } catch (e: Exception) {
-            // If the system refuses, fall back to a plain start so the queue still runs in-app.
             try {
                 startForeground(NOTIFICATION_ID, notification)
                 foregroundStarted = true
@@ -161,15 +218,18 @@ class DownloadService : Service() {
     private suspend fun processOne(next: QueueEntry) {
         val key = next.key
         val prefs = getSharedPreferences("songgrab", Context.MODE_PRIVATE)
-        if (prefs.getBoolean("wifi_only", false) && !isOnWifi(this)) {
+        val wifiOnly = prefs.getBoolean("wifi_only", false)
+        if (wifiOnly && !isOnWifi(this)) {
             DownloadHub.update(key) {
-                it.copy(
-                    status = QueueStatus.FAILED,
-                    message = "Wi-Fi only is on. Connect to Wi-Fi and tap Retry."
-                )
+                it.copy(status = QueueStatus.QUEUED, message = "Waiting for Wi-Fi…")
             }
             updateNotification()
-            return
+            while (wifiOnly && !isOnWifi(this)) {
+                delay(2500)
+                currentCoroutineContext().ensureActive()
+                if (DownloadHub.queue.none { it.key == key && it.status == QueueStatus.QUEUED }) return
+            }
+            DownloadHub.update(key) { it.copy(message = "Wi-Fi is on, starting…") }
         }
         val preparing = if (next.mode == DownloadMode.VIDEO) "Preparing video…" else "Preparing…"
         DownloadHub.update(key) {
@@ -199,7 +259,16 @@ class DownloadService : Service() {
                 val saved = withContext(Dispatchers.IO) {
                     downloadItem(applicationContext, next, targetFolder, resumeFrom, control) { pct, msg ->
                         scope.launch {
-                            DownloadHub.update(key) { it.copy(progress = pct, message = msg) }
+                            val tempPath = tempFileFor(applicationContext, key).absolutePath
+                            DownloadHub.update(key) {
+                                it.copy(
+                                    progress = pct,
+                                    message = msg,
+                                    bytes = control.bytesDone,
+                                    ref = it.ref ?: tempPath,
+                                    suffix = it.suffix ?: "part"
+                                )
+                            }
                             updateNotification()
                         }
                     }
@@ -207,10 +276,12 @@ class DownloadService : Service() {
                 DownloadHub.finish(applicationContext, next, saved)
             } catch (p: PauseException) {
                 val partial = p.partial
+                val wifiPaused = getSharedPreferences("songgrab", Context.MODE_PRIVATE)
+                    .getBoolean("wifi_only", false) && !isOnWifi(this@DownloadService)
                 DownloadHub.update(key) {
                     it.copy(
                         status = QueueStatus.PAUSED,
-                        message = "Paused",
+                        message = if (wifiPaused) "Paused: waiting for Wi-Fi" else "Paused",
                         ref = partial.ref,
                         name = partial.name,
                         path = partial.path,
@@ -227,12 +298,14 @@ class DownloadService : Service() {
                     if (t.exists()) t.delete()
                 }
                 DownloadHub.queue.removeAll { it.key == key }
+                DownloadHub.persist()
                 throw e
             } catch (e: Exception) {
                 val msg = e.message ?: e.javaClass.simpleName
                 DownloadHub.update(key) {
                     it.copy(status = QueueStatus.FAILED, message = "Failed: $msg")
                 }
+                recordLastError(applicationContext, "download failed: $msg")
                 val temp = tempFileFor(applicationContext, key)
                 if (temp.exists()) temp.delete()
             }

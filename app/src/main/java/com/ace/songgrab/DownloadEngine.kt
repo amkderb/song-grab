@@ -32,9 +32,10 @@ private data class StreamPick(
 
 /**
  * Runs one queue entry end to end: resolve the best stream for the chosen mode
- * (audio or video), download the bytes into the cache (resumable), convert an
- * m4a to mp3, embed title/artist/cover tags, then save the finished file to the
- * destination folder (Downloads/songgrab or the folder picked in Settings).
+ * (audio or video), download the bytes into the cache (resumable), cut a clip
+ * or convert an m4a to mp3, embed title/artist/cover tags, then save the
+ * finished file to the destination folder (Downloads/songgrab, the folder
+ * picked in Settings, with an optional source/artist subfolder).
  */
 suspend fun downloadItem(
     context: Context,
@@ -55,6 +56,11 @@ suspend fun downloadItem(
     val pick = resolvePick(item, entry.mode)
     val notes = ArrayList<String>()
     if (!pick.note.isNullOrBlank()) notes.add(pick.note)
+    val clipAsked = entry.clipStartSec > 0 || entry.clipEndSec > 0
+    val clipValid = clipAsked && (entry.clipEndSec == 0 || entry.clipEndSec > entry.clipStartSec)
+    if (clipAsked && !clipValid) notes.add("clip end was before start, so the whole file was saved")
+    val clipStartMs = if (clipValid && entry.clipStartSec > 0) entry.clipStartSec * 1000L else 0L
+    val clipEndMs = if (clipValid && entry.clipEndSec > 0) entry.clipEndSec * 1000L else 0L
 
     var finalExt: String
     var finalMime: String
@@ -87,11 +93,12 @@ suspend fun downloadItem(
         finalExt = pick.suffix.lowercase()
         finalMime = pick.mime
 
-        if (entry.mode == DownloadMode.AUDIO && !item.direct) {
+        if (entry.mode == DownloadMode.AUDIO && (!item.direct || clipValid)) {
+            val wantTrim = clipValid
             if (finalExt == "m4a" || finalExt == "mp4" || finalExt == "aac") {
-                onUpdate(1f, "Converting to mp3…")
-                val mp3 = File(tempDir(context), temp.nameWithoutExtension + ".mp3")
-                val err = convertToMp3(temp, mp3)
+                onUpdate(1f, if (wantTrim) "Cutting clip and converting…" else "Converting to mp3…")
+                val mp3 = File(tempDir(context), temp.nameWithoutExtension + "_c.mp3")
+                val err = convertToMp3(temp, mp3, clipStartMs, clipEndMs)
                 if (err == null && mp3.exists() && mp3.length() > 1024) {
                     temp.delete()
                     temp = mp3
@@ -99,10 +106,49 @@ suspend fun downloadItem(
                     finalMime = "audio/mpeg"
                 } else {
                     if (mp3.exists()) mp3.delete()
-                    notes.add("mp3 conversion skipped: ${err ?: "empty output"}")
+                    notes.add((if (wantTrim) "clip/mp3 conversion skipped: " else "mp3 conversion skipped: ") + (err ?: "empty output"))
+                }
+            } else if (finalExt == "mp3" && wantTrim) {
+                onUpdate(1f, "Cutting clip…")
+                val clipped = File(tempDir(context), temp.nameWithoutExtension + "_clip.mp3")
+                val err = convertToMp3(temp, clipped, clipStartMs, clipEndMs)
+                if (err == null && clipped.exists() && clipped.length() > 1024) {
+                    temp.delete()
+                    temp = clipped
+                } else {
+                    if (clipped.exists()) clipped.delete()
+                    notes.add("clip skipped: ${err ?: "empty output"}")
+                }
+            } else if (wantTrim) {
+                onUpdate(1f, "Cutting clip…")
+                val out = File(tempDir(context), temp.nameWithoutExtension + "_clip." + finalExt)
+                val err = trimContainer(temp, out, clipStartMs, clipEndMs, finalExt)
+                if (err == null && out.exists() && out.length() > 512) {
+                    temp.delete()
+                    temp = out
+                } else {
+                    if (out.exists()) out.delete()
+                    notes.add("clip skipped: ${err ?: "empty output"}")
                 }
             } else if (finalExt != "mp3") {
                 notes.add("kept .$finalExt, mp3 conversion only works on m4a")
+            }
+        }
+    }
+
+    if (entry.mode == DownloadMode.VIDEO && clipValid) {
+        if (item.direct && looksLikeHls(item.url, item.ext)) {
+            notes.add("clip skipped for HLS streams")
+        } else {
+            onUpdate(1f, "Cutting clip…")
+            val out = File(tempDir(context), temp.nameWithoutExtension + "_clip." + finalExt)
+            val err = trimContainer(temp, out, clipStartMs, clipEndMs, finalExt)
+            if (err == null && out.exists() && out.length() > 512) {
+                temp.delete()
+                temp = out
+            } else {
+                if (out.exists()) out.delete()
+                notes.add("clip skipped: ${err ?: "empty output"}")
             }
         }
     }
@@ -118,13 +164,16 @@ suspend fun downloadItem(
 
     onUpdate(1f, "Saving…")
     val base = sanitizeBaseName(
-        listOf(pick.title, pick.artist)
-            .filter { it.isNotBlank() }
-            .joinToString(" - ")
-            .ifBlank { item.title }
+        entry.customName?.takeIf { it.isNotBlank() }
+            ?: listOf(pick.title, pick.artist)
+                .filter { it.isNotBlank() }
+                .joinToString(" - ")
+                .ifBlank { item.title }
     )
     val fileName = "$base.$finalExt"
-    val saved = saveToDestination(context, folderUri, fileName, finalExt, finalMime, temp)
+    val sourceName = item.source.ifBlank { sourceLabelForUrl(item.url) }.ifBlank { "Other" }
+    val subfolder = subfolderFor(context, sourceName, pick.artist.ifBlank { item.uploader })
+    val saved = saveToDestination(context, folderUri, fileName, finalExt, finalMime, temp, subfolder)
     try {
         temp.delete()
     } catch (_: Exception) {
@@ -307,17 +356,29 @@ private fun saveToDestination(
     fileName: String,
     ext: String,
     mime: String,
-    source: File
+    source: File,
+    subfolder: String? = null
 ): SavedFile {
     val sourceSize = source.length()
     if (!folderUri.isNullOrBlank()) {
         val tree = DocumentFile.fromTreeUri(context, Uri.parse(folderUri))
             ?: throw IOException("The chosen folder is not available")
         if (!tree.canWrite()) throw IOException("No write access to the chosen folder")
-        val finalName = chooseFreeName(tree, fileName, ext)
-        val doc = tree.createFile(mime, finalName)
+        var dest = tree
+        if (!subfolder.isNullOrBlank()) {
+            val existing = dest.findFile(subfolder)
+            dest = if (existing != null && existing.isDirectory) {
+                existing
+            } else {
+                dest.createDirectory(subfolder)
+                    ?: throw IOException("Cannot create folder $subfolder")
+            }
+        }
+        val finalName = chooseFreeName(dest, fileName, ext)
+        val doc = dest.createFile(mime, finalName)
             ?: throw IOException("Cannot create the file in the chosen folder")
-        val label = folderLabelFor(context, folderUri)
+        val baseLabel = folderLabelFor(context, folderUri)
+        val label = if (subfolder.isNullOrBlank()) baseLabel else "$baseLabel/$subfolder"
         try {
             val out = context.contentResolver.openOutputStream(doc.uri, "wt")
                 ?: throw IOException("Cannot open the file for writing")
@@ -339,7 +400,10 @@ private fun saveToDestination(
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, fileName)
             put(MediaStore.Downloads.MIME_TYPE, mime)
-            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/songgrab")
+            put(
+                MediaStore.Downloads.RELATIVE_PATH,
+                Environment.DIRECTORY_DOWNLOADS + "/songgrab" + (if (subfolder.isNullOrBlank()) "" else "/" + subfolder)
+            )
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
@@ -364,15 +428,16 @@ private fun saveToDestination(
         return SavedFile(
             fileName,
             uri.toString(),
-            "Downloads/songgrab/$fileName",
+            "Downloads/songgrab/" + (if (subfolder.isNullOrBlank()) "" else "$subfolder/") + fileName,
             sourceSize
         )
     }
 
-    val dir = File(
+    val baseDir = File(
         Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
         "songgrab"
     )
+    val dir = if (subfolder.isNullOrBlank()) baseDir else File(baseDir, subfolder)
     if (!dir.exists() && !dir.mkdirs()) {
         throw IOException("Cannot create Downloads/songgrab")
     }
@@ -405,7 +470,62 @@ private fun saveToDestination(
     return SavedFile(
         target.name,
         target.absolutePath,
-        "Downloads/songgrab/${target.name}",
+        "Downloads/songgrab/" + (if (subfolder.isNullOrBlank()) "" else "$subfolder/") + target.name,
         sourceSize
     )
+}
+
+internal fun subfolderFor(context: Context, source: String, artist: String): String? {
+    val mode = prefsOf(context).getString("subfolder_mode", "off") ?: "off"
+    return when (mode) {
+        "source" -> sanitizeBaseName(source.ifBlank { "Other" })
+        "artist" -> sanitizeBaseName(artist.ifBlank { "Unknown artist" })
+        else -> null
+    }
+}
+
+internal fun copyRefToTemp(context: Context, ref: String): File? {
+    return try {
+        val out = File(tempDir(context), "ref_" + System.currentTimeMillis() + ".bin")
+        if (ref.startsWith("content://")) {
+            val input = context.contentResolver.openInputStream(Uri.parse(ref)) ?: return null
+            input.use { inp -> out.outputStream().use { o -> inp.copyTo(o) } }
+        } else {
+            val src = File(ref)
+            if (!src.exists()) return null
+            src.inputStream().use { inp -> out.outputStream().use { o -> inp.copyTo(o) } }
+        }
+        out
+    } catch (_: Exception) {
+        null
+    }
+}
+
+/**
+ * One tap after saving a video: take the saved file, pull the audio out as a
+ * 128 kbps mp3 and save it next to the original. Returns the new saved file.
+ */
+suspend fun convertSavedToAudio(context: Context, entry: QueueEntry, folderUri: String?): SavedFile {
+    val ref = entry.ref ?: throw IOException("No saved file to convert")
+    val src = copyRefToTemp(context, ref) ?: throw IOException("Cannot read the saved file")
+    val out = File(tempDir(context), "conv_" + System.currentTimeMillis() + ".mp3")
+    val err = convertToMp3(src, out)
+    if (err != null || !out.exists() || out.length() < 1024) {
+        if (out.exists()) out.delete()
+        src.delete()
+        throw IOException(err ?: "mp3 conversion returned nothing")
+    }
+    val title = entry.song.title.ifBlank { "audio" }
+    embedTags(out, title, entry.song.uploader, null)
+    val base = sanitizeBaseName(entry.customName?.takeIf { it.isNotBlank() } ?: title)
+    val name = "$base.mp3"
+    val sourceName = entry.song.source.ifBlank { sourceLabelForUrl(entry.song.url) }.ifBlank { "Other" }
+    val sub = subfolderFor(context, sourceName, entry.song.uploader)
+    val saved = saveToDestination(context, folderUri, name, "mp3", "audio/mpeg", out, sub)
+    try {
+        out.delete()
+        src.delete()
+    } catch (_: Exception) {
+    }
+    return saved.copy(note = "mp3 made from video")
 }
