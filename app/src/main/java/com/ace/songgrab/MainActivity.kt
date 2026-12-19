@@ -13,8 +13,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -188,6 +190,7 @@ fun SonarAppRoot(widgetQuery: String? = null, onWidgetQueryUsed: () -> Unit = {}
     val prefs = remember { context.getSharedPreferences("songgrab", Context.MODE_PRIVATE) }
     var settings by remember { mutableStateOf(loadSettings(prefs)) }
     var showSettings by remember { mutableStateOf(false) }
+    var showPlayer by remember { mutableStateOf(false) }
     var showSplash by remember { mutableStateOf(true) }
     androidx.compose.runtime.LaunchedEffect(Unit) {
         kotlinx.coroutines.delay(1300)
@@ -205,10 +208,16 @@ fun SonarAppRoot(widgetQuery: String? = null, onWidgetQueryUsed: () -> Unit = {}
     val colors = buildColorScheme(settings, dark)
     val typography = buildTypography(settings)
     MaterialTheme(colorScheme = colors, typography = typography) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background,
+            contentColor = MaterialTheme.colorScheme.onBackground
+        ) {
         Box(modifier = Modifier.fillMaxSize()) {
             if (!showSplash) {
                 SonarScreen(
                     onOpenSettings = { showSettings = true },
+                    onOpenPlayer = { showPlayer = true },
                     folderUri = folderUri,
                     settings = settings,
                     initialQuery = widgetQuery,
@@ -227,6 +236,7 @@ fun SonarAppRoot(widgetQuery: String? = null, onWidgetQueryUsed: () -> Unit = {}
                                 saveSettings(prefs, updated)
                             },
                             onBack = { showSettings = false },
+                            onOpenPlayer = { showPlayer = true },
                             folderUri = folderUri,
                             onFolderUriChange = { updated ->
                                 folderUri = updated
@@ -240,6 +250,24 @@ fun SonarAppRoot(widgetQuery: String? = null, onWidgetQueryUsed: () -> Unit = {}
                     }
                 }
             }
+            if (showPlayer) {
+                BackHandler { showPlayer = false }
+                AnimatedVisibility(
+                    visible = true,
+                    enter = slideInVertically(
+                        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+                        initialOffsetY = { it }
+                    ) + fadeIn(animationSpec = tween(durationMillis = 200)),
+                    label = "nowPlayingSheet"
+                ) {
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = MaterialTheme.colorScheme.background
+                    ) {
+                        NowPlayingSheet(onClose = { showPlayer = false })
+                    }
+                }
+            }
             AnimatedVisibility(
                 visible = showSplash,
                 enter = fadeIn(animationSpec = tween(durationMillis = 120)),
@@ -248,6 +276,7 @@ fun SonarAppRoot(widgetQuery: String? = null, onWidgetQueryUsed: () -> Unit = {}
             ) {
                 SplashScreen()
             }
+        }
         }
     }
 }
@@ -349,65 +378,24 @@ fun isOnWifi(context: Context): Boolean {
 }
 
 class SimplePlayer(private val context: Context) {
-    private var player: MediaPlayer? = null
-
-    fun audioSessionId(): Int {
-        return try {
-            player?.audioSessionId ?: 0
-        } catch (_: Exception) {
-            0
-        }
-    }
+    fun audioSessionId(): Int = PlayerHub.audioSessionId()
 
     fun setSpeed(speed: Float) {
-        try {
-            player?.let { mp ->
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    mp.playbackParams = mp.playbackParams.setSpeed(speed)
-                }
-            }
-        } catch (_: Exception) {
-        }
+        PlayerHub.setSpeed(speed)
     }
 
-    fun play(ref: String, onDone: () -> Unit): Boolean {
-        stop()
-        return try {
-            val mp = if (ref.startsWith("content://")) {
-                MediaPlayer.create(context, Uri.parse(ref))
-            } else {
-                MediaPlayer().apply {
-                    setDataSource(ref)
-                    prepare()
-                }
-            } ?: return false
-            mp.setOnCompletionListener {
-                onDone()
-                stop()
-            }
-            mp.start()
-            player = mp
-            true
-        } catch (e: Exception) {
-            stop()
-            false
-        }
+    fun play(ref: String, onDone: () -> Unit): Boolean = play(ref, "", "", onDone)
+
+    fun play(ref: String, title: String, artist: String, onDone: () -> Unit): Boolean {
+        return PlayerHub.playLocal(context, ref, title, artist, onDone = onDone)
     }
 
     fun stop() {
-        try {
-            player?.stop()
-        } catch (_: Exception) {
-        }
-        try {
-            player?.release()
-        } catch (_: Exception) {
-        }
-        player = null
+        PlayerHub.stopPlayback()
     }
 
     fun release() {
-        stop()
+        // Playback lives in the media service, so it keeps going in the background.
     }
 }
 

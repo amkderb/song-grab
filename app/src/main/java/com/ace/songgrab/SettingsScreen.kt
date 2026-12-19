@@ -70,7 +70,8 @@ fun SettingsScreen(
     onSettingsChange: (AppSettings) -> Unit,
     onBack: () -> Unit,
     folderUri: String?,
-    onFolderUriChange: (String?) -> Unit
+    onFolderUriChange: (String?) -> Unit,
+    onOpenPlayer: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val folderLabel = folderLabelFor(context, folderUri)
@@ -116,7 +117,7 @@ fun SettingsScreen(
     }
     if (showDebug) {
         BackHandler { showDebug = false }
-        DebugScreen(onBack = { showDebug = false })
+        DebugScreen(onBack = { showDebug = false }, onOpenPlayer = onOpenPlayer)
         return
     }
     if (showStats) {

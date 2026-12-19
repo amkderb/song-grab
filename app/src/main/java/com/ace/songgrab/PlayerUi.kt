@@ -48,6 +48,7 @@ data class PlayerBarState(
 )
 
 class PlayerBarActions(
+    val onExpand: () -> Unit,
     val onStop: () -> Unit,
     val onCycleSpeed: () -> Unit,
     val onPickEq: (String) -> Unit,
@@ -117,6 +118,13 @@ fun PlayerBar(state: PlayerBarState, actions: PlayerBarActions) {
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+                TextButton(
+                    onClick = actions.onExpand,
+                    modifier = Modifier.height(34.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp)
+                ) {
+                    Text("Open")
                 }
                 TextButton(
                     onClick = actions.onStop,

@@ -392,6 +392,50 @@ def run():
             time.sleep(2.0)
             screenshot(shot)
             log_texts(shot)
+            if shot == "debug":
+                # The Debug screen carries a self-made 8 second test tone, so
+                # the Gauntlet can drive the player without any network.
+                tone = scroll_to_text(["Play test tone"], tries=4)
+                if tone:
+                    tap_xy(tone["cx"], tone["cy"], "Play test tone")
+                    time.sleep(2.5)
+                    screenshot("now_playing")
+                    log_texts("now_playing")
+                    tap_text(["Pause"], timeout=4, label="Pause")
+                    time.sleep(1.0)
+                    screenshot("now_playing_paused")
+                    tap_text(["Play"], timeout=4, which="last", label="Play")
+                    time.sleep(0.8)
+                    tap_text(["+10s"], timeout=4)
+                    time.sleep(0.6)
+                    screenshot("now_playing_after_skip")
+                    sa = scroll_to_text(["Set A"], tries=4)
+                    if sa:
+                        tap_xy(sa["cx"], sa["cy"], "Set A")
+                        time.sleep(0.4)
+                        tap_text(["Set B"], timeout=4)
+                        time.sleep(0.6)
+                        screenshot("now_playing_ab")
+                    bk = scroll_to_text(["Add bookmark"], tries=4)
+                    if bk:
+                        tap_xy(bk["cx"], bk["cy"], "Add bookmark")
+                        time.sleep(0.6)
+                        screenshot("now_playing_bookmark")
+                    tap_text(["Repeat"], timeout=4)
+                    time.sleep(0.5)
+                    tap_text(["Shuffle"], timeout=4)
+                    time.sleep(0.5)
+                    screenshot("now_playing_modes")
+                    ly = scroll_to_text(["Lyrics"], tries=4)
+                    if ly:
+                        tap_xy(ly["cx"], ly["cy"], "Lyrics")
+                        time.sleep(4.0)
+                        screenshot("now_playing_lyrics")
+                        log_texts("now_playing_lyrics")
+                    sh("input keyevent 4")
+                    time.sleep(1.2)
+                else:
+                    log("Play test tone not found on Debug screen")
             tap_text(["Back"], timeout=5)
             time.sleep(1.5)
         else:

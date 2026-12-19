@@ -30,7 +30,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 
 @Composable
-fun DebugScreen(onBack: () -> Unit) {
+fun DebugScreen(onBack: () -> Unit, onOpenPlayer: () -> Unit = {}) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val prefs = remember { prefsOf(context) }
@@ -122,6 +122,24 @@ fun DebugScreen(onBack: () -> Unit) {
             }
         }
         Spacer(Modifier.height(12.dp))
+        OutlinedButton(onClick = {
+            try {
+                val file = writeTestTone(context)
+                val started = PlayerHub.playLocal(
+                    context,
+                    file.absolutePath,
+                    "Sonar test tone",
+                    "Debug · 8 second tone"
+                )
+                if (started) onOpenPlayer()
+                else recordLastError(context, "test tone did not start")
+            } catch (e: Exception) {
+                recordLastError(context, "test tone failed: ${e.message}")
+            }
+        }) {
+            Text("Play test tone")
+        }
+        Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { clipboard.setText(AnnotatedString(report)) }) {
                 Text("Copy debug info")
@@ -134,4 +152,46 @@ fun DebugScreen(onBack: () -> Unit) {
         }
         Spacer(Modifier.height(24.dp))
     }
+}
+
+private fun writeTestTone(context: android.content.Context): java.io.File {
+    val file = java.io.File(context.cacheDir, "sonar_test_tone.wav")
+    val sampleRate = 22050
+    val seconds = 8
+    val samples = sampleRate * seconds
+    val dataSize = samples * 2
+    val out = java.io.ByteArrayOutputStream(44 + dataSize)
+    fun le16(v: Int) {
+        out.write(v and 0xFF)
+        out.write((v shr 8) and 0xFF)
+    }
+    fun le32(v: Int) {
+        out.write(v and 0xFF)
+        out.write((v shr 8) and 0xFF)
+        out.write((v shr 16) and 0xFF)
+        out.write((v shr 24) and 0xFF)
+    }
+    out.write("RIFF".toByteArray())
+    le32(36 + dataSize)
+    out.write("WAVE".toByteArray())
+    out.write("fmt ".toByteArray())
+    le32(16)
+    le16(1)
+    le16(1)
+    le32(sampleRate)
+    le32(sampleRate * 2)
+    le16(2)
+    le16(16)
+    out.write("data".toByteArray())
+    le32(dataSize)
+    for (i in 0 until samples) {
+        val t = i.toDouble() / sampleRate
+        val env = kotlin.math.min(1.0, kotlin.math.min(t * 4.0, (seconds - t) * 4.0))
+        val tone = 0.5 * kotlin.math.sin(2.0 * Math.PI * 440.0 * t) +
+            0.25 * kotlin.math.sin(2.0 * Math.PI * 660.0 * t * 1.5)
+        val sample = (tone * env * 14000.0).toInt().coerceIn(-32768, 32767)
+        le16(sample and 0xFFFF)
+    }
+    file.writeBytes(out.toByteArray())
+    return file
 }

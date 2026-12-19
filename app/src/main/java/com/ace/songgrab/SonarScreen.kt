@@ -136,6 +136,7 @@ private class ResultRowActions(
 @Composable
 fun SonarScreen(
     onOpenSettings: () -> Unit,
+    onOpenPlayer: () -> Unit = {},
     folderUri: String?,
     settings: AppSettings,
     initialQuery: String? = null,
@@ -317,6 +318,10 @@ fun SonarScreen(
             try {
                 val streamUrl = withContext(Dispatchers.IO) { resolveAudioStreamUrl(item) }
                 if (previewKey != url) return@launch
+                val previewQueueTracks = shownResults
+                    .filter { it.kind != "playlist" }
+                    .map { TrackInfo(url = it.url, title = it.title, artist = it.uploader) }
+                val previewQueueIndex = previewQueueTracks.indexOfFirst { it.url == url }
                 val started = previewPlayer.play(
                     streamUrl,
                     onStarted = {
@@ -349,7 +354,11 @@ fun SonarScreen(
                             previewPlaying = false
                             previewError = msg
                         }
-                    }
+                    },
+                    title = item.title,
+                    artist = item.uploader,
+                    queue = previewQueueTracks,
+                    startIndex = previewQueueIndex
                 )
                 if (!started && previewKey == url) {
                     previewLoading = false
@@ -374,7 +383,7 @@ fun SonarScreen(
             playingKey = null
         } else {
             player.stop()
-            val ok = player.play(ref) { playingKey = null }
+            val ok = player.play(ref, title, "", { playingKey = null })
             if (ok) {
                 playingKey = key
                 nowPlayingTitle = title
@@ -971,10 +980,11 @@ fun SonarScreen(
         ) {
             PlayerBar(
                 state = PlayerBarState(
-                    title = activePreview?.title ?: activeQueue?.song?.title ?: nowPlayingTitle,
+                    title = PlayerHub.current?.title?.takeIf { it.isNotBlank() }
+                        ?: activePreview?.title ?: activeQueue?.song?.title ?: nowPlayingTitle,
                     subtitle = if (previewKey != null) "Preview" else "Playing",
                     isPreview = previewKey != null,
-                    progress = if (previewKey != null) previewProgress else 1f,
+                    progress = if (previewKey != null || playingKey != null) PlayerHub.progress() else 1f,
                     speed = PlayerFx.speed,
                     eqPreset = PlayerFx.eqPreset,
                     boost = PlayerFx.boost,
@@ -984,6 +994,7 @@ fun SonarScreen(
                     level = previewLevel
                 ),
                 actions = PlayerBarActions(
+                    onExpand = { onOpenPlayer() },
                     onStop = {
                         if (previewKey != null) {
                             stopPreview()
