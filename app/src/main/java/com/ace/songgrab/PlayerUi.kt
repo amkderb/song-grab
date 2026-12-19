@@ -236,11 +236,13 @@ fun PlayerBar(state: PlayerBarState, actions: PlayerBarActions) {
 
 @Composable
 private fun SmallChip(label: String, onClick: () -> Unit) {
-    OutlinedButton(
-        onClick = onClick,
-        contentPadding = PaddingValues(horizontal = 8.dp),
-        modifier = Modifier.padding(horizontal = 2.dp).height(30.dp)
-    ) {
-        Text(label, style = MaterialTheme.typography.labelSmall)
+    PressScale {
+        OutlinedButton(
+            onClick = onClick,
+            contentPadding = PaddingValues(horizontal = 8.dp),
+            modifier = Modifier.padding(horizontal = 2.dp).height(30.dp)
+        ) {
+            Text(label, style = MaterialTheme.typography.labelSmall)
+        }
     }
 }

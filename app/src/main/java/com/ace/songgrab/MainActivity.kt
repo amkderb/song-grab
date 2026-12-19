@@ -12,6 +12,10 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.ColorScheme
@@ -202,9 +206,7 @@ fun SonarAppRoot(widgetQuery: String? = null, onWidgetQueryUsed: () -> Unit = {}
     val typography = buildTypography(settings)
     MaterialTheme(colorScheme = colors, typography = typography) {
         Box(modifier = Modifier.fillMaxSize()) {
-            if (showSplash) {
-                SplashScreen()
-            } else {
+            if (!showSplash) {
                 SonarScreen(
                     onOpenSettings = { showSettings = true },
                     folderUri = folderUri,
@@ -237,6 +239,14 @@ fun SonarAppRoot(widgetQuery: String? = null, onWidgetQueryUsed: () -> Unit = {}
                         )
                     }
                 }
+            }
+            AnimatedVisibility(
+                visible = showSplash,
+                enter = fadeIn(animationSpec = tween(durationMillis = 120)),
+                exit = fadeOut(animationSpec = tween(durationMillis = 520)),
+                label = "splashFade"
+            ) {
+                SplashScreen()
             }
         }
     }
