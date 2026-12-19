@@ -12,6 +12,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInRoot
@@ -126,7 +128,7 @@ private data class ResultRowState(
 private class ResultRowActions(
     val onToggle: () -> Unit,
     val onPreview: () -> Unit,
-    val onDownload: (Offset) -> Unit,
+    val onDownload: (Rect) -> Unit,
     val onShare: () -> Unit,
     val onLyrics: () -> Unit
 )
@@ -252,7 +254,7 @@ fun SonarScreen(
     var historySort by remember { mutableStateOf("newest") }
     var online by remember { mutableStateOf(isOnline(context)) }
     var overlayOpen by remember { mutableStateOf(false) }
-    var overlayOrigin by remember { mutableStateOf<Offset?>(null) }
+    var overlayOrigin by remember { mutableStateOf<Rect?>(null) }
     var rootSize by remember { mutableStateOf(IntSize.Zero) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -1009,7 +1011,7 @@ fun SonarScreen(
     }
     AnimatedVisibility(
         visible = overlayOpen,
-        enter = fadeIn(animationSpec = tween(durationMillis = 160)),
+        enter = EnterTransition.None,
         exit = fadeOut(animationSpec = tween(durationMillis = 220)),
         label = "downloadOverlay"
     ) {
@@ -1738,7 +1740,7 @@ private fun ResultRow(
     actions: ResultRowActions
 ) {
     val preview = state.preview
-    var btnCenter by remember { mutableStateOf(Offset.Zero) }
+    var btnRect by remember { mutableStateOf(Rect.Zero) }
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -1860,12 +1862,12 @@ private fun ResultRow(
                     state.queuedStatus == QueueStatus.PAUSED
                 PressScale {
                     Button(
-                        onClick = { actions.onDownload(btnCenter) },
+                        onClick = { actions.onDownload(btnRect) },
                         enabled = !blocked,
                         modifier = Modifier
                             .height(34.dp)
                             .onGloballyPositioned { coords ->
-                                btnCenter = coords.boundsInRoot().center
+                                btnRect = coords.boundsInRoot()
                             },
                         contentPadding = PaddingValues(horizontal = 8.dp)
                     ) {
