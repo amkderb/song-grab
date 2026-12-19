@@ -71,29 +71,29 @@ internal val SC_FIRE_CORE = Color(0xFFFFF0BE)
 internal val SC_WHITE = Color(0xFFFFFFFF)
 internal val SC_DUST = Color(0xFFC9B68E)
 
-internal fun clamp01(v: Float): Float = if (v < 0f) 0f else if (v > 1f) 1f else v
+internal fun scClamp(v: Float): Float = if (v < 0f) 0f else if (v > 1f) 1f else v
 
-internal fun seg(t: Float, a: Float, b: Float): Float = clamp01((t - a) / (b - a))
+internal fun scSeg(t: Float, a: Float, b: Float): Float = scClamp((t - a) / (b - a))
 
-internal fun easeOut(x: Float): Float {
+internal fun scEaseOut(x: Float): Float {
     val i = 1f - x
     return 1f - i * i
 }
 
-internal fun easeIn(x: Float): Float = x * x
+internal fun scEaseIn(x: Float): Float = x * x
 
-internal fun easeInOut(x: Float): Float = x * x * (3f - 2f * x)
+internal fun scEaseInOut(x: Float): Float = x * x * (3f - 2f * x)
 
-internal fun mix(a: Float, b: Float, f: Float): Float = a + (b - a) * f
+internal fun scMix(a: Float, b: Float, f: Float): Float = a + (b - a) * f
 
-internal fun pulse(t: Float, start: Float, len: Float): Float {
+internal fun scPulse(t: Float, start: Float, len: Float): Float {
     val p = (t - start) / len
     if (p < 0f || p > 1f) return 0f
     val s = sin(p * SCPI)
     return if (s < 0f) 0f else s
 }
 
-internal fun decay(t: Float, start: Float, len: Float): Float {
+internal fun scDecay(t: Float, start: Float, len: Float): Float {
     val p = (t - start) / len
     if (p < 0f || p > 1f) return 0f
     return 1f - p
@@ -119,7 +119,7 @@ internal class SceneRefs(
     val thick: Stroke
 )
 
-private val RULE_LINES = listOf(
+private val SC_RULES = listOf(
     "I. OBEY THE RULES",
     "II. NEVER TURN YOUR BACK ON THE STATUE",
     "III. SPEAK NO WORD UNTIL THE TRIAL ENDS"
@@ -152,7 +152,7 @@ fun TestingScene(onBack: () -> Unit) {
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            drawScene(storyFromRaw(time), size.width, size.height, refs)
+            scDrawScene(scStoryFromRaw(time), size.width, size.height, refs)
         }
         TextButton(
             onClick = onBack,
@@ -183,7 +183,7 @@ private fun rememberSceneTexts(): SceneTexts {
             fontWeight = FontWeight.Bold,
             letterSpacing = 0.4.sp
         )
-        val rules = RULE_LINES.map { measurer.measure(AnnotatedString(it), ruleStyle) }
+        val rules = SC_RULES.map { measurer.measure(AnnotatedString(it), ruleStyle) }
         val clearStyle = TextStyle(
             color = SC_WHITE,
             fontSize = 54.sp,
@@ -235,7 +235,7 @@ private fun rememberSceneRefs(): SceneRefs {
     }
 }
 
-private fun storyFromRaw(r: Float): Float {
+private fun scStoryFromRaw(r: Float): Float {
     return when {
         r <= 20f -> r
         r <= 22.2f -> 20f + (r - 20f) * 0.25f
@@ -245,29 +245,29 @@ private fun storyFromRaw(r: Float): Float {
     }
 }
 
-internal fun DrawScope.drawScene(t: Float, w: Float, h: Float, refs: SceneRefs) {
+internal fun DrawScope.scDrawScene(t: Float, w: Float, h: Float, refs: SceneRefs) {
     var shake = 0f
-    shake += 0.004f * decay(t, 5.6f, 0.9f)
-    shake += 0.012f * decay(t, 17.43f, 0.30f)
-    shake += 0.016f * decay(t, 18.45f, 0.45f)
-    shake += 0.015f * decay(t, 19.25f, 0.35f)
+    shake += 0.004f * scDecay(t, 5.6f, 0.9f)
+    shake += 0.012f * scDecay(t, 17.43f, 0.30f)
+    shake += 0.016f * scDecay(t, 18.45f, 0.45f)
+    shake += 0.015f * scDecay(t, 19.25f, 0.35f)
     if (t in 19.7f..STORY_HIT) shake += 0.005f + 0.003f * sin(t * 40f)
-    shake += 0.032f * decay(t, STORY_HIT, 0.55f)
+    shake += 0.032f * scDecay(t, STORY_HIT, 0.55f)
     val shx = sin(t * 63f) * shake * w
     val shy = cos(t * 49f) * shake * h
 
     if (t < 9.5f) {
-        drawCorridorScene(t, w, h, refs, shx, shy)
+        scCorridorScene(t, w, h, refs, shx, shy)
     } else {
-        drawHallScene(t, w, h, refs, shx, shy)
+        scHallScene(t, w, h, refs, shx, shy)
     }
     if (t in 9.4f..10.2f) {
-        val a = if (t < 9.8f) seg(t, 9.4f, 9.8f) else 1f - seg(t, 9.8f, 10.2f)
+        val a = if (t < 9.8f) scSeg(t, 9.4f, 9.8f) else 1f - scSeg(t, 9.8f, 10.2f)
         drawRect(color = SC_FIRE_CORE, topLeft = Offset(0f, 0f), size = size, alpha = a * 0.95f)
     }
 }
 
-private fun DrawScope.drawCorridorScene(
+private fun DrawScope.scCorridorScene(
     t: Float,
     w: Float,
     h: Float,
@@ -276,22 +276,22 @@ private fun DrawScope.drawCorridorScene(
     shy: Float
 ) {
     drawRect(color = SC_BG, topLeft = Offset(0f, 0f), size = size)
-    val walk = seg(t, 0f, 3.6f)
-    val slimeWorld = mix(0.18f, 0.86f, walk)
-    val openP = easeInOut(seg(t, 5.7f, 8.1f))
+    val walk = scSeg(t, 0f, 3.6f)
+    val slimeWorld = scMix(0.18f, 0.86f, walk)
+    val openP = scEaseInOut(scSeg(t, 5.7f, 8.1f))
     var camX = (slimeWorld - 0.28f).coerceAtLeast(0f)
     camX += 0.05f * openP
-    val zoom = 1f + 0.12f * easeInOut(seg(t, 5.4f, 8.4f))
+    val zoom = 1f + 0.12f * scEaseInOut(scSeg(t, 5.4f, 8.4f))
     val doorWorldX = 1.30f
     val doorScreenX = ((doorWorldX - camX) * w).coerceIn(w * 0.2f, w * 0.85f)
     scale(zoom, zoom, pivot = Offset(doorScreenX, h * 0.52f)) {
         translate(left = -camX * w + shx, top = shy) {
-            drawCorridorWorld(t, w, h, refs, slimeWorld, openP, doorWorldX)
+            scCorridorWorld(t, w, h, refs, slimeWorld, openP, doorWorldX)
         }
     }
 }
 
-private fun DrawScope.drawCorridorWorld(
+private fun DrawScope.scCorridorWorld(
     t: Float,
     w: Float,
     h: Float,
@@ -343,19 +343,19 @@ private fun DrawScope.drawCorridorWorld(
         drawOval(color = SC_FIRE_CORE, topLeft = Offset(tx - w * 0.005f, ty - h * 0.007f * flick), size = Size(w * 0.010f, h * 0.015f * flick), alpha = 0.9f)
     }
 
-    drawDoor(t, w, h, refs, doorWorldX * w, floorY, openP)
+    scDoor(t, w, h, refs, doorWorldX * w, floorY, openP)
 
     if (t < 9.6f) {
-        val enterP = easeInOut(seg(t, 7.9f, 9.4f))
-        val sxw = if (t < 7.9f) slimeWorld else mix(slimeWorld, doorWorldX, enterP)
+        val enterP = scEaseInOut(scSeg(t, 7.9f, 9.4f))
+        val sxw = if (t < 7.9f) slimeWorld else scMix(slimeWorld, doorWorldX, enterP)
         val b = if (t < 3.6f) abs(sin(t * 4.6f)) else 0f
-        val settle = pulse(t, 3.6f, 0.35f)
+        val settle = scPulse(t, 3.6f, 0.35f)
         val bob = -h * 0.028f * b
         val squash = 1f - 0.14f * b - 0.10f * settle
-        val alpha = 1f - seg(t, 8.5f, 9.3f)
+        val alpha = 1f - scSeg(t, 8.5f, 9.3f)
         val sc = 1f - 0.4f * enterP
         if (alpha > 0f) {
-            drawSlime(
+            scDrawSlime(
                 cx = sxw * w,
                 cy = floorY + h * 0.004f + bob,
                 rx = w * 0.115f * sc,
@@ -363,22 +363,22 @@ private fun DrawScope.drawCorridorWorld(
                 squash = squash,
                 alpha = alpha,
                 t = t,
-                eyeGlow = seg(t, 4.3f, 5.0f)
+                eyeGlow = scSeg(t, 4.3f, 5.0f)
             )
         }
-        val tentP = seg(t, 4.4f, 5.4f)
+        val tentP = scSeg(t, 4.4f, 5.4f)
         if (t >= 4.4f && t < 8.4f) {
-            val ext = easeOut(tentP)
-            val retract = seg(t, 7.9f, 8.4f)
+            val ext = scEaseOut(tentP)
+            val retract = scSeg(t, 7.9f, 8.4f)
             val reach = ext * (1f - retract)
             val startX = sxw * w + w * 0.075f
             val startY = floorY - h * 0.035f
             val targetX = (doorWorldX - 0.20f) * w
             val targetY = h * 0.49f
-            val endX = mix(startX, targetX, reach)
-            val endY = mix(startY, targetY, reach)
-            val ctrlX = mix(startX, endX, 0.5f)
-            val ctrlY = mix(startY, endY, 0.5f) - h * 0.15f * reach + sin(t * 12f) * h * 0.010f * reach
+            val endX = scMix(startX, targetX, reach)
+            val endY = scMix(startY, targetY, reach)
+            val ctrlX = scMix(startX, endX, 0.5f)
+            val ctrlY = scMix(startY, endY, 0.5f) - h * 0.15f * reach + sin(t * 12f) * h * 0.010f * reach
             refs.tentacle.reset()
             refs.tentacle.moveTo(startX, startY)
             refs.tentacle.quadraticBezierTo(ctrlX, ctrlY, endX, endY)
@@ -386,7 +386,7 @@ private fun DrawScope.drawCorridorWorld(
             drawPath(refs.tentacle, color = SC_TEAL, style = refs.med)
             drawCircle(color = SC_TEAL_HI, radius = w * 0.016f, center = Offset(endX, endY), alpha = 0.9f)
             if (t >= 5.35f && t < 6.2f) {
-                val fl = seg(t, 5.35f, 6.2f)
+                val fl = scSeg(t, 5.35f, 6.2f)
                 drawCircle(color = SC_CYAN, radius = w * 0.03f + w * 0.24f * fl, center = Offset(targetX, targetY), style = refs.thin, alpha = (1f - fl) * 0.8f)
                 drawCircle(color = SC_WHITE, radius = w * 0.05f * (1f - fl), center = Offset(targetX, targetY), alpha = 0.7f * (1f - fl))
             }
@@ -394,7 +394,7 @@ private fun DrawScope.drawCorridorWorld(
     }
 }
 
-internal fun DrawScope.drawSlime(
+internal fun DrawScope.scDrawSlime(
     cx: Float,
     cy: Float,
     rx: Float,
@@ -426,7 +426,7 @@ internal fun DrawScope.drawSlime(
     }
 }
 
-private fun DrawScope.drawDoor(
+private fun DrawScope.scDoor(
     t: Float,
     w: Float,
     h: Float,
@@ -476,7 +476,7 @@ private fun DrawScope.drawDoor(
     val leafH = doorBottom - h * 0.040f - leafTop
     val slide = openP * leafW * 0.55f
     val shrink = 1f - openP * 0.45f
-    val runeA = (0.30f + 0.18f * sin(t * 2.2f) + pulse(t, 5.35f, 0.9f) * 1.2f + 0.4f * openP).coerceIn(0f, 1f)
+    val runeA = (0.30f + 0.18f * sin(t * 2.2f) + scPulse(t, 5.35f, 0.9f) * 1.2f + 0.4f * openP).coerceIn(0f, 1f)
 
     val lx = cx - leafW - slide
     val lw = leafW * shrink
@@ -496,17 +496,17 @@ private fun DrawScope.drawDoor(
         for (gy in 0 until 4) {
             val gyPos = leafTop + leafH * (0.14f + gy * 0.22f)
             for (gx in 0 until 2) {
-                drawGlyph(bx + bw * (0.36f + gx * 0.30f), gyPos, w * 0.013f, leaf * 8 + gy * 2 + gx, runeA)
+                scGlyph(bx + bw * (0.36f + gx * 0.30f), gyPos, w * 0.013f, leaf * 8 + gy * 2 + gx, runeA)
             }
         }
     }
     for (a in 0..6) {
         val ang = (-150f + a * 20f) * SCPI / 180f
-        drawGlyph(cx + cos(ang) * archR * 0.92f, archCy + sin(ang) * archR * 0.92f, w * 0.010f, 20 + a, runeA * 0.85f)
+        scGlyph(cx + cos(ang) * archR * 0.92f, archCy + sin(ang) * archR * 0.92f, w * 0.010f, 20 + a, runeA * 0.85f)
     }
 
     for (i in 0 until 12) {
-        val dp = seg(t, 5.7f + i * 0.11f, 8.4f + i * 0.11f)
+        val dp = scSeg(t, 5.7f + i * 0.11f, 8.4f + i * 0.11f)
         if (dp > 0f && dp < 1f) {
             val dx = cx + (((i * 53) % 21) - 10) * w * 0.019f
             val dy = doorTop + h * 0.03f + dp * dp * h * 0.42f
@@ -516,7 +516,7 @@ private fun DrawScope.drawDoor(
     }
 }
 
-private fun DrawScope.drawGlyph(x: Float, y: Float, s: Float, idx: Int, alpha: Float) {
+private fun DrawScope.scGlyph(x: Float, y: Float, s: Float, idx: Int, alpha: Float) {
     val col = SC_CYAN
     val sw = s * 0.30f
     val glow = alpha * 0.30f
@@ -548,7 +548,7 @@ private fun DrawScope.drawGlyph(x: Float, y: Float, s: Float, idx: Int, alpha: F
     }
 }
 
-private fun DrawScope.drawHallScene(
+private fun DrawScope.scHallScene(
     t: Float,
     w: Float,
     h: Float,
@@ -557,26 +557,26 @@ private fun DrawScope.drawHallScene(
     shy: Float
 ) {
     drawRect(color = SC_BG, topLeft = Offset(0f, 0f), size = size)
-    val heat = seg(t, 14.4f, 19.2f)
-    val zoom = 1f + 0.045f * easeInOut(seg(t, 16.8f, 20.0f)) + 0.07f * easeOut(seg(t, STORY_HIT, 20.95f))
+    val heat = scSeg(t, 14.4f, 19.2f)
+    val zoom = 1f + 0.045f * scEaseInOut(scSeg(t, 16.8f, 20.0f)) + 0.07f * scEaseOut(scSeg(t, STORY_HIT, 20.95f))
     scale(zoom, zoom, pivot = Offset(w * 0.5f, h * 0.56f)) {
         translate(left = shx, top = shy) {
-            drawHallWorld(t, w, h, refs, heat)
+            scHallWorld(t, w, h, refs, heat)
         }
     }
     if (heat > 0f) {
         drawRect(color = SC_EMBER, topLeft = Offset(0f, 0f), size = size, alpha = 0.09f * heat)
     }
     if (t >= STORY_HIT) {
-        val fl = 1f - seg(t, STORY_HIT, 21.05f)
+        val fl = 1f - scSeg(t, STORY_HIT, 21.05f)
         if (fl > 0f) drawRect(color = SC_WHITE, topLeft = Offset(0f, 0f), size = size, alpha = fl * 0.80f)
-        val dim = seg(t, 21.1f, 21.7f) * 0.42f
+        val dim = scSeg(t, 21.1f, 21.7f) * 0.42f
         if (dim > 0f) drawRect(color = Color.Black, topLeft = Offset(0f, 0f), size = size, alpha = dim)
     }
-    drawClearText(t, w, h, refs)
+    scDrawClearText(t, w, h, refs)
 }
 
-private fun DrawScope.drawHallWorld(
+private fun DrawScope.scHallWorld(
     t: Float,
     w: Float,
     h: Float,
@@ -609,36 +609,36 @@ private fun DrawScope.drawHallWorld(
         drawOval(color = SC_FLAME, topLeft = Offset(fx - w * 0.011f, h * 0.365f), size = Size(w * 0.022f, h * 0.028f * fl), alpha = 0.9f)
     }
 
-    drawDragon(t, w, h, refs)
-    drawStatue(t, w, h, refs, heat)
+    scDrawDragon(t, w, h, refs)
+    scStatue(t, w, h, refs, heat)
 
     var sxF = 0.24f
     var syF = 0.76f
     if (t < 10.6f) {
-        val p = easeOut(seg(t, 9.6f, 10.6f))
-        sxF = mix(-0.14f, 0.24f, p)
+        val p = scEaseOut(scSeg(t, 9.6f, 10.6f))
+        sxF = scMix(-0.14f, 0.24f, p)
     } else if (t < 17.0f) {
         sxF = 0.24f
         syF = 0.76f
     } else if (t < 17.45f) {
-        val p = easeIn(seg(t, 17.0f, 17.45f))
-        sxF = mix(0.24f, 0.34f, p)
-        syF = mix(0.76f, 0.52f, p) - 0.04f * sin(p * SCPI)
+        val p = scEaseIn(scSeg(t, 17.0f, 17.45f))
+        sxF = scMix(0.24f, 0.34f, p)
+        syF = scMix(0.76f, 0.52f, p) - 0.04f * sin(p * SCPI)
     } else if (t < 18.15f) {
-        val p = easeOut(seg(t, 17.45f, 18.15f))
-        sxF = mix(0.34f, 0.28f, p)
-        syF = mix(0.52f, 0.66f, p)
+        val p = scEaseOut(scSeg(t, 17.45f, 18.15f))
+        sxF = scMix(0.34f, 0.28f, p)
+        syF = scMix(0.52f, 0.66f, p)
     } else if (t < 18.95f) {
-        val p = sin(seg(t, 18.15f, 18.95f) * SCPI)
-        sxF = mix(0.28f, 0.12f, p)
-        syF = mix(0.66f, 0.70f, p)
+        val p = sin(scSeg(t, 18.15f, 18.95f) * SCPI)
+        sxF = scMix(0.28f, 0.12f, p)
+        syF = scMix(0.66f, 0.70f, p)
     } else if (t < 19.7f) {
         sxF = 0.26f
         syF = 0.67f
     } else if (t < STORY_HIT) {
-        val p = easeIn(seg(t, 19.7f, STORY_HIT))
-        sxF = mix(0.26f, 0.44f, p)
-        syF = mix(0.67f, 0.57f, p)
+        val p = scEaseIn(scSeg(t, 19.7f, STORY_HIT))
+        sxF = scMix(0.26f, 0.44f, p)
+        syF = scMix(0.67f, 0.57f, p)
     } else {
         sxF = 0.44f
         syF = 0.57f
@@ -652,22 +652,22 @@ private fun DrawScope.drawHallWorld(
         bob = sin(t * 3.2f) * h * 0.010f
         squash = 1f - 0.05f * abs(sin(t * 3.2f))
     } else if (t >= 17.0f && t < 17.45f) {
-        squash = 1f - 0.18f * seg(t, 17.0f, 17.45f)
+        squash = 1f - 0.18f * scSeg(t, 17.0f, 17.45f)
     } else if (t >= 19.7f) {
-        squash = 1f - 0.20f * seg(t, 19.7f, STORY_HIT)
+        squash = 1f - 0.20f * scSeg(t, 19.7f, STORY_HIT)
     }
     if (t >= 9.6f) {
-        drawSlime(sx, sy + bob, sr, sr * 0.80f, squash, seg(t, 9.6f, 10.1f), t, 1f)
+        scDrawSlime(sx, sy + bob, sr, sr * 0.80f, squash, scSeg(t, 9.6f, 10.1f), t, 1f)
     }
 
-    drawFight(t, w, h, refs, sx, sy, sr)
+    scDrawFight(t, w, h, refs, sx, sy, sr)
 
     for (i in 0 until 3) {
         val layout = refs.texts.rules[i]
         val startAt = 10.9f + i * 0.9f
-        val appear = seg(t, startAt, startAt + 0.25f)
+        val appear = scSeg(t, startAt, startAt + 0.25f)
         if (appear > 0f) {
-            val lit = easeOut(seg(t, startAt + 0.45f, startAt + 1.0f))
+            val lit = scEaseOut(scSeg(t, startAt + 0.45f, startAt + 1.0f))
             val tx = (w - layout.size.width) * 0.5f
             val ty = h * 0.040f + i * h * 0.055f
             drawText(layout, color = SC_ENGRAVE, topLeft = Offset(tx, ty), alpha = 0.8f * appear)
@@ -685,7 +685,7 @@ private fun DrawScope.drawHallWorld(
     }
 }
 
-private fun DrawScope.drawStatue(
+private fun DrawScope.scStatue(
     t: Float,
     w: Float,
     h: Float,
@@ -693,11 +693,11 @@ private fun DrawScope.drawStatue(
     heat: Float
 ) {
     val cx = w * 0.5f
-    val awake = easeOut(seg(t, 17.2f, 17.6f))
-    val raise = easeInOut(seg(t, 17.35f, 18.15f))
-    val slash = easeOut(seg(t, 19.0f, 19.35f))
-    val reset = easeInOut(seg(t, 19.75f, 20.15f))
-    val finalSwing = easeIn(seg(t, 20.30f, STORY_HIT))
+    val awake = scEaseOut(scSeg(t, 17.2f, 17.6f))
+    val raise = scEaseInOut(scSeg(t, 17.35f, 18.15f))
+    val slash = scEaseOut(scSeg(t, 19.0f, 19.35f))
+    val reset = scEaseInOut(scSeg(t, 19.75f, 20.15f))
+    val finalSwing = scEaseIn(scSeg(t, 20.30f, STORY_HIT))
 
     drawRect(color = Color(0xFF141D28), topLeft = Offset(cx - w * 0.24f, h * 0.80f), size = Size(w * 0.48f, h * 0.09f))
     drawRect(color = SC_STONE_MID, topLeft = Offset(cx - w * 0.27f, h * 0.775f), size = Size(w * 0.54f, h * 0.032f))
@@ -736,7 +736,7 @@ private fun DrawScope.drawStatue(
     drawOval(color = eyeCol, topLeft = Offset(cx + w * 0.004f, h * 0.476f), size = Size(w * 0.022f, h * 0.008f), alpha = eyeA)
     drawLine(color = SC_STONE_DARK, start = Offset(cx, h * 0.486f), end = Offset(cx, h * 0.505f), strokeWidth = 3f, alpha = 0.8f)
     if (awake > 0f) {
-        val fl = pulse(t, 17.2f, 0.6f)
+        val fl = scPulse(t, 17.2f, 0.6f)
         drawCircle(color = SC_CYAN, radius = w * (0.05f + 0.10f * fl), center = Offset(cx, h * 0.48f), alpha = 0.16f * awake)
         drawCircle(color = SC_WHITE, radius = w * 0.075f * fl, center = Offset(cx, h * 0.48f), alpha = 0.55f * fl)
     }

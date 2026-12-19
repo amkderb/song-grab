@@ -9,7 +9,7 @@ import androidx.compose.ui.text.drawText
 import kotlin.math.cos
 import kotlin.math.sin
 
-internal fun DrawScope.drawFight(
+internal fun DrawScope.scDrawFight(
     t: Float,
     w: Float,
     h: Float,
@@ -25,13 +25,13 @@ internal fun DrawScope.drawFight(
         val st = 17.15f + i * 0.10f
         val p = (t - st) / 0.42f
         if (p > 0f && p < 1f) {
-            val ext = easeOut(clamp01(p))
+            val ext = scEaseOut(scClamp(p))
             val tx = headX + (i - 1) * w * 0.09f
             val ty = headY + (i - 1) * h * 0.015f
-            val ex = mix(sx, tx, ext)
-            val ey = mix(sy, ty, ext)
-            val ctrlX = mix(sx, ex, 0.5f) + (i - 1) * w * 0.06f
-            val ctrlY = mix(sy, ey, 0.5f) - h * 0.11f
+            val ex = scMix(sx, tx, ext)
+            val ey = scMix(sy, ty, ext)
+            val ctrlX = scMix(sx, ex, 0.5f) + (i - 1) * w * 0.06f
+            val ctrlY = scMix(sy, ey, 0.5f) - h * 0.11f
             refs.whip.reset()
             refs.whip.moveTo(sx, sy)
             refs.whip.quadraticBezierTo(ctrlX, ctrlY, ex, ey)
@@ -41,30 +41,30 @@ internal fun DrawScope.drawFight(
             drawCircle(color = SC_WHITE, radius = sr * 0.16f, center = Offset(ex, ey), alpha = a)
         }
     }
-    val imp = pulse(t, 17.43f, 0.32f)
+    val imp = scPulse(t, 17.43f, 0.32f)
     if (imp > 0f) {
         drawCircle(color = SC_WHITE, radius = w * 0.15f * (0.4f + imp * 0.8f), center = Offset(headX, headY), alpha = 0.5f * imp)
-        drawBurst(t, 17.43f, headX, headY, w, h, 14, SC_FIRE_CORE, 0.55f, 0.06f, 0.55f, w * 0.007f)
-        drawBurst(t, 17.43f, headX, headY, w, h, 10, SC_TEAL_HI, 0.45f, 0.08f, 0.60f, w * 0.006f)
-        drawBurst(t, 17.43f, headX, headY, w, h, 8, SC_STONE_HI, 0.35f, 0.22f, 0.70f, w * 0.010f)
+        scBurst(t, 17.43f, headX, headY, w, h, 14, SC_FIRE_CORE, 0.55f, 0.06f, 0.55f, w * 0.007f)
+        scBurst(t, 17.43f, headX, headY, w, h, 10, SC_TEAL_HI, 0.45f, 0.08f, 0.60f, w * 0.006f)
+        scBurst(t, 17.43f, headX, headY, w, h, 8, SC_STONE_HI, 0.35f, 0.22f, 0.70f, w * 0.010f)
     }
 
-    drawFireBreath(t, w, h, refs)
-    drawSlash(t, w, h, refs)
-    drawRush(t, w, h)
-    drawBigHit(t, w, h, refs)
+    scFireBreath(t, w, h, refs)
+    scSlash(t, w, h, refs)
+    scRush(t, w, h)
+    scBigHit(t, w, h, refs)
 }
 
-internal fun DrawScope.drawDragon(t: Float, w: Float, h: Float, refs: SceneRefs) {
+internal fun DrawScope.scDrawDragon(t: Float, w: Float, h: Float, refs: SceneRefs) {
     val cx = w * 0.5f
     val cy = h * 0.31f
     val mr = minOf(w * 0.21f, h * 0.11f)
     val hs = mr * 0.42f
-    val crackP = easeOut(seg(t, 14.0f, 15.0f))
-    val eyeP = seg(t, 14.6f, 15.2f)
-    val turnP = easeInOut(seg(t, 14.8f, 15.8f))
-    val wingP = easeInOut(seg(t, 15.2f, 16.4f))
-    val buildP = seg(t, 15.8f, 17.0f)
+    val crackP = scEaseOut(scSeg(t, 14.0f, 15.0f))
+    val eyeP = scSeg(t, 14.6f, 15.2f)
+    val turnP = scEaseInOut(scSeg(t, 14.8f, 15.8f))
+    val wingP = scEaseInOut(scSeg(t, 15.2f, 16.4f))
+    val buildP = scSeg(t, 15.8f, 17.0f)
 
     drawCircle(color = Color(0xFF101923), radius = mr, center = Offset(cx, cy))
     drawCircle(color = Color(0xFF2C3E52), radius = mr * 0.97f, center = Offset(cx, cy), style = refs.thick, alpha = 0.65f)
@@ -167,10 +167,10 @@ internal fun DrawScope.drawDragon(t: Float, w: Float, h: Float, refs: SceneRefs)
     }
 }
 
-private fun DrawScope.drawFireBreath(t: Float, w: Float, h: Float, refs: SceneRefs) {
+private fun DrawScope.scFireBreath(t: Float, w: Float, h: Float, refs: SceneRefs) {
     if (t < 18.05f || t > 19.05f) return
-    val inP = seg(t, 18.08f, 18.22f)
-    val outP = 1f - seg(t, 18.85f, 19.0f)
+    val inP = scSeg(t, 18.08f, 18.22f)
+    val outP = 1f - scSeg(t, 18.85f, 19.0f)
     val intensity = minOf(inP, outP)
     if (intensity <= 0f) return
     val mr = minOf(w * 0.21f, h * 0.11f)
@@ -179,16 +179,16 @@ private fun DrawScope.drawFireBreath(t: Float, w: Float, h: Float, refs: SceneRe
     val tx = w * 0.17f
     val ty = h * 0.71f
     val flick = 0.8f + 0.2f * sin(t * 33f)
-    drawCone(refs, x0, y0, tx, ty, w * 0.17f * flick * intensity, SC_EMBER, 0.55f * intensity)
-    drawCone(refs, x0, y0, tx, ty, w * 0.11f * flick * intensity, SC_FLAME, 0.80f * intensity)
-    drawCone(refs, x0, y0, tx, ty, w * 0.05f * flick * intensity, SC_FIRE_CORE, 0.95f * intensity)
+    scCone(refs, x0, y0, tx, ty, w * 0.17f * flick * intensity, SC_EMBER, 0.55f * intensity)
+    scCone(refs, x0, y0, tx, ty, w * 0.11f * flick * intensity, SC_FLAME, 0.80f * intensity)
+    scCone(refs, x0, y0, tx, ty, w * 0.05f * flick * intensity, SC_FIRE_CORE, 0.95f * intensity)
     drawCircle(color = SC_FLAME, radius = w * 0.16f * intensity * flick, center = Offset(tx, ty), alpha = 0.35f * intensity)
     drawCircle(color = SC_FIRE_CORE, radius = w * 0.07f * intensity, center = Offset(tx, ty), alpha = 0.55f * intensity)
-    drawBurst(t, 18.45f, tx, ty, w, h, 16, SC_FLAME, 0.55f, -0.10f, 0.70f, w * 0.008f)
-    drawBurst(t, 18.45f, tx, ty, w, h, 10, SC_FIRE_CORE, 0.35f, -0.16f, 0.80f, w * 0.006f)
+    scBurst(t, 18.45f, tx, ty, w, h, 16, SC_FLAME, 0.55f, -0.10f, 0.70f, w * 0.008f)
+    scBurst(t, 18.45f, tx, ty, w, h, 10, SC_FIRE_CORE, 0.35f, -0.16f, 0.80f, w * 0.006f)
 }
 
-private fun DrawScope.drawCone(
+private fun DrawScope.scCone(
     refs: SceneRefs,
     x0: Float,
     y0: Float,
@@ -211,14 +211,14 @@ private fun DrawScope.drawCone(
     drawPath(refs.flame, color = color, alpha = alpha)
 }
 
-private fun DrawScope.drawSlash(t: Float, w: Float, h: Float, refs: SceneRefs) {
+private fun DrawScope.scSlash(t: Float, w: Float, h: Float, refs: SceneRefs) {
     if (t < 19.0f || t > 20.0f) return
     val cx = w * 0.5f
     val cy = h * 0.585f
-    val arcP = seg(t, 19.05f, 19.42f)
+    val arcP = scSeg(t, 19.05f, 19.42f)
     if (arcP > 0f && arcP < 1f) {
         val radius = w * 0.42f
-        val sweep = 250f * easeOut(arcP)
+        val sweep = 250f * scEaseOut(arcP)
         val startAngle = -140f
         drawArc(
             color = SC_CYAN,
@@ -241,25 +241,25 @@ private fun DrawScope.drawSlash(t: Float, w: Float, h: Float, refs: SceneRefs) {
             alpha = (1f - arcP) * 0.80f
         )
     }
-    val sp = seg(t, 19.25f, 19.9f)
+    val sp = scSeg(t, 19.25f, 19.9f)
     if (sp > 0f && sp < 1f) {
-        val r = w * (0.08f + 0.80f * easeOut(sp))
+        val r = w * (0.08f + 0.80f * scEaseOut(sp))
         drawCircle(color = SC_CYAN, radius = r, center = Offset(cx, cy), style = refs.thick, alpha = (1f - sp) * 0.75f)
         drawCircle(color = SC_WHITE, radius = r * 0.86f, center = Offset(cx, cy), style = refs.thin, alpha = (1f - sp) * 0.60f)
-        drawBurst(t, 19.25f, cx, cy, w, h, 14, SC_CYAN, 0.65f, 0.05f, 0.70f, w * 0.007f)
-        drawBurst(t, 19.25f, cx, cy, w, h, 12, SC_STONE_HI, 0.45f, 0.30f, 0.80f, w * 0.011f)
+        scBurst(t, 19.25f, cx, cy, w, h, 14, SC_CYAN, 0.65f, 0.05f, 0.70f, w * 0.007f)
+        scBurst(t, 19.25f, cx, cy, w, h, 12, SC_STONE_HI, 0.45f, 0.30f, 0.80f, w * 0.011f)
     }
-    val impP = pulse(t, 19.22f, 0.35f)
+    val impP = scPulse(t, 19.22f, 0.35f)
     if (impP > 0f) {
         drawCircle(color = SC_WHITE, radius = w * 0.20f * impP, center = Offset(cx, h * 0.36f), alpha = 0.45f * impP)
-        drawBurst(t, 19.22f, cx, h * 0.36f, w, h, 16, SC_STONE_HI, 0.55f, 0.35f, 0.85f, w * 0.012f)
-        drawBurst(t, 19.22f, cx, h * 0.36f, w, h, 10, SC_CYAN, 0.50f, 0.10f, 0.60f, w * 0.006f)
+        scBurst(t, 19.22f, cx, h * 0.36f, w, h, 16, SC_STONE_HI, 0.55f, 0.35f, 0.85f, w * 0.012f)
+        scBurst(t, 19.22f, cx, h * 0.36f, w, h, 10, SC_CYAN, 0.50f, 0.10f, 0.60f, w * 0.006f)
     }
 }
 
-private fun DrawScope.drawRush(t: Float, w: Float, h: Float) {
+private fun DrawScope.scRush(t: Float, w: Float, h: Float) {
     if (t < 19.7f || t > 20.6f) return
-    val rp = seg(t, 19.7f, STORY_HIT)
+    val rp = scSeg(t, 19.7f, STORY_HIT)
     for (i in 0 until 12) {
         val off = (t * 4.5f + i * 0.31f) % 1f
         val y = h * (0.16f + i * 0.06f)
@@ -273,7 +273,7 @@ private fun DrawScope.drawRush(t: Float, w: Float, h: Float) {
         }
     }
     if (t > 20.2f) {
-        val cg = seg(t, 20.2f, STORY_HIT)
+        val cg = scSeg(t, 20.2f, STORY_HIT)
         val cx = w * 0.46f
         val cy = h * 0.56f
         drawCircle(color = SC_CYAN, radius = w * 0.26f * cg, center = Offset(cx, cy), alpha = 0.12f * cg)
@@ -283,11 +283,11 @@ private fun DrawScope.drawRush(t: Float, w: Float, h: Float) {
     }
 }
 
-private fun DrawScope.drawBigHit(t: Float, w: Float, h: Float, refs: SceneRefs) {
+private fun DrawScope.scBigHit(t: Float, w: Float, h: Float, refs: SceneRefs) {
     if (t < STORY_HIT) return
     val cx = w * 0.47f
     val cy = h * 0.56f
-    val rayP = easeOut(seg(t, STORY_HIT, STORY_HIT + 0.5f))
+    val rayP = scEaseOut(scSeg(t, STORY_HIT, STORY_HIT + 0.5f))
     if (rayP < 1f) {
         for (i in 0 until 18) {
             val ang = i * 0.3491f + 0.12f
@@ -304,9 +304,9 @@ private fun DrawScope.drawBigHit(t: Float, w: Float, h: Float, refs: SceneRefs) 
         }
     }
     for (k in 0..2) {
-        val rp = seg(t, STORY_HIT + k * 0.07f, STORY_HIT + 0.6f + k * 0.14f)
+        val rp = scSeg(t, STORY_HIT + k * 0.07f, STORY_HIT + 0.6f + k * 0.14f)
         if (rp > 0f && rp < 1f) {
-            val r = w * (0.10f + 0.95f * easeOut(rp)) * (1f + k * 0.16f)
+            val r = w * (0.10f + 0.95f * scEaseOut(rp)) * (1f + k * 0.16f)
             drawCircle(
                 color = if (k == 0) SC_WHITE else if (k == 1) SC_CYAN else SC_EMBER,
                 radius = r,
@@ -316,18 +316,18 @@ private fun DrawScope.drawBigHit(t: Float, w: Float, h: Float, refs: SceneRefs) 
             )
         }
     }
-    drawBurst(t, STORY_HIT, cx, cy, w, h, 30, SC_WHITE, 1.00f, 0.03f, 1.10f, w * 0.010f)
-    drawBurst(t, STORY_HIT, cx, cy, w, h, 22, SC_FLAME, 0.78f, 0.09f, 0.95f, w * 0.012f)
-    drawBurst(t, STORY_HIT, cx, cy, w, h, 18, SC_TEAL_HI, 0.68f, 0.07f, 0.90f, w * 0.009f)
-    drawBurst(t, STORY_HIT, cx, cy, w, h, 14, SC_CYAN, 0.55f, 0.05f, 1.20f, w * 0.007f)
-    val sl = pulse(t, STORY_HIT + 0.04f, 0.42f)
+    scBurst(t, STORY_HIT, cx, cy, w, h, 30, SC_WHITE, 1.00f, 0.03f, 1.10f, w * 0.010f)
+    scBurst(t, STORY_HIT, cx, cy, w, h, 22, SC_FLAME, 0.78f, 0.09f, 0.95f, w * 0.012f)
+    scBurst(t, STORY_HIT, cx, cy, w, h, 18, SC_TEAL_HI, 0.68f, 0.07f, 0.90f, w * 0.009f)
+    scBurst(t, STORY_HIT, cx, cy, w, h, 14, SC_CYAN, 0.55f, 0.05f, 1.20f, w * 0.007f)
+    val sl = scPulse(t, STORY_HIT + 0.04f, 0.42f)
     if (sl > 0f) {
         drawLine(color = SC_CYAN, start = Offset(w * 0.04f, h * 0.86f), end = Offset(w * 0.96f, h * 0.24f), strokeWidth = w * 0.050f * sl, alpha = 0.30f * sl)
         drawLine(color = SC_WHITE, start = Offset(w * 0.04f, h * 0.86f), end = Offset(w * 0.96f, h * 0.24f), strokeWidth = w * 0.022f * sl, alpha = 0.85f * sl)
     }
 }
 
-private fun DrawScope.drawBurst(
+private fun DrawScope.scBurst(
     t: Float,
     spawn: Float,
     ox: Float,
@@ -355,8 +355,8 @@ private fun DrawScope.drawBurst(
     }
 }
 
-internal fun DrawScope.drawClearText(t: Float, w: Float, h: Float, refs: SceneRefs) {
-    val p = easeOut(seg(t, 21.3f, 21.85f))
+internal fun DrawScope.scDrawClearText(t: Float, w: Float, h: Float, refs: SceneRefs) {
+    val p = scEaseOut(scSeg(t, 21.3f, 21.85f))
     if (p <= 0f) return
     val layout = refs.texts.clear
     val tw = layout.size.width.toFloat()
@@ -372,7 +372,7 @@ internal fun DrawScope.drawClearText(t: Float, w: Float, h: Float, refs: SceneRe
     val ly = y + th + 12f
     drawLine(color = SC_CYAN, start = Offset(w * 0.5f - lineLen, ly), end = Offset(w * 0.5f - 14f, ly), strokeWidth = refs.thin.width, alpha = 0.8f * p)
     drawLine(color = SC_CYAN, start = Offset(w * 0.5f + 14f, ly), end = Offset(w * 0.5f + lineLen, ly), strokeWidth = refs.thin.width, alpha = 0.8f * p)
-    val sp = seg(t, 21.9f, 22.3f)
+    val sp = scSeg(t, 21.9f, 22.3f)
     if (sp > 0f) {
         val sub = refs.texts.trial
         drawText(sub, color = SC_CYAN, topLeft = Offset((w - sub.size.width) * 0.5f, ly + 16f), alpha = 0.8f * sp)
