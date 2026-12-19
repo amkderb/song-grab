@@ -508,7 +508,7 @@ fun NowPlayingSheet(onClose: () -> Unit) {
                 OutlinedButton(onClick = {
                     val next = PlayerFx.nextSpeed()
                     PlayerFx.save(prefs)
-                    PlayerHub.setSpeed(next)
+                    PlayerHub.updateSpeed(next)
                 }) {
                     Text("${PlayerFx.speed}x")
                 }

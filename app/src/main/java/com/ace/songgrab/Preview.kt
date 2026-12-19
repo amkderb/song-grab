@@ -47,7 +47,7 @@ class PreviewPlayer(private val context: Context) {
     }
 
     fun setSpeed(speed: Float) {
-        PlayerHub.setSpeed(speed)
+        PlayerHub.updateSpeed(speed)
     }
 
     fun reapplyFx() {

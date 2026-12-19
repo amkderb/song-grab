@@ -617,7 +617,7 @@ object PlayerHub {
         seekTo(ms)
     }
 
-    fun setSpeed(speedValue: Float) {
+    fun updateSpeed(speedValue: Float) {
         speed = speedValue
         applyPlaybackParams()
     }

@@ -381,7 +381,7 @@ class SimplePlayer(private val context: Context) {
     fun audioSessionId(): Int = PlayerHub.audioSessionId()
 
     fun setSpeed(speed: Float) {
-        PlayerHub.setSpeed(speed)
+        PlayerHub.updateSpeed(speed)
     }
 
     fun play(ref: String, onDone: () -> Unit): Boolean = play(ref, "", "", onDone)
