@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -376,11 +377,13 @@ fun BrowserTab(modifier: Modifier = Modifier, onQueue: (SongResult, DownloadMode
                 singleLine = true
             )
             Spacer(Modifier.width(8.dp))
-            Button(
-                onClick = { runScan(address) },
-                enabled = !scanning && address.isNotBlank()
-            ) {
-                Text(if (scanning) "…" else "Scan")
+            PressScale {
+                Button(
+                    onClick = { runScan(address) },
+                    enabled = !scanning && address.isNotBlank()
+                ) {
+                    Text(if (scanning) "…" else "Scan")
+                }
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -419,7 +422,7 @@ fun BrowserTab(modifier: Modifier = Modifier, onQueue: (SongResult, DownloadMode
             )
         }
         if (scanning) {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            GlowProgressBar(progress = null, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(6.dp))
         }
         LazyColumn(
@@ -427,20 +430,27 @@ fun BrowserTab(modifier: Modifier = Modifier, onQueue: (SongResult, DownloadMode
             verticalArrangement = Arrangement.spacedBy(8.dp),
             contentPadding = PaddingValues(bottom = 8.dp)
         ) {
-            items(items, key = { "b:" + it.url }) { media ->
+            if (scanning) {
+                item(key = "b-skeleton") {
+                    SearchSkeleton()
+                }
+            }
+            itemsIndexed(items, key = { _, media -> "b:" + media.url }) { index, media ->
                 val active = previewKey == media.url
-                BrowserRow(
-                    media = media,
-                    preview = PreviewRowState(
-                        active = active,
-                        loading = active && previewLoading,
-                        playing = active && previewPlaying,
-                        error = if (active) previewError else null,
-                        progress = if (active) previewProgress else 0f
-                    ),
-                    onPreview = { togglePreview(media) },
-                    onDownload = { queueMedia(media) }
-                )
+                StaggeredAppear(index = index) {
+                    BrowserRow(
+                        media = media,
+                        preview = PreviewRowState(
+                            active = active,
+                            loading = active && previewLoading,
+                            playing = active && previewPlaying,
+                            error = if (active) previewError else null,
+                            progress = if (active) previewProgress else 0f
+                        ),
+                        onPreview = { togglePreview(media) },
+                        onDownload = { queueMedia(media) }
+                    )
+                }
             }
         }
     }
@@ -518,12 +528,14 @@ private fun BrowserRow(
                     Text(if (preview.loading || preview.playing) "Stop" else "Play")
                 }
                 Spacer(Modifier.width(4.dp))
-                Button(
-                    onClick = onDownload,
-                    modifier = Modifier.height(36.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp)
-                ) {
-                    Text("Download")
+                PressScale {
+                    Button(
+                        onClick = onDownload,
+                        modifier = Modifier.height(36.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp)
+                    ) {
+                        Text("Download")
+                    }
                 }
             }
         }
