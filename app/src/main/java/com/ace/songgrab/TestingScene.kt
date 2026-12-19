@@ -1,15 +1,36 @@
 package com.ace.songgrab
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.material3.Button
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -21,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -32,6 +54,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
@@ -47,8 +70,6 @@ import kotlin.math.sin
 
 internal const val SCPI = 3.1415927f
 internal const val STORY_HIT = 20.55f
-private const val STORY_END = 24.0f
-private const val RAW_TOTAL = 26.05f
 
 internal val SC_BG = Color(0xFF05070B)
 internal val SC_WALL = Color(0xFF0A1017)
@@ -99,10 +120,87 @@ internal fun scDecay(t: Float, start: Float, len: Float): Float {
     return 1f - p
 }
 
+private const val PH_INTRO = 0
+private const val PH_CHOICE = 1
+private const val PH_SAFE = 2
+private const val PH_DEATH = 3
+private const val PH_DEAD = 4
+private const val PH_CLEAR_ANIM = 5
+private const val PH_CLEAR = 6
+
+private const val DEATH_SWORD = 0
+private const val DEATH_FIRE = 1
+private const val DEATH_STONE = 2
+
+private const val RULE_ONE = 0
+private const val RULE_TWO = 1
+private const val RULE_THREE = 2
+
+private const val INTRO_DUR = 13.9f
+private const val CLEAR_DUR = 4.8f
+
+private val SAFE_DUR = floatArrayOf(1.5f, 1.3f, 1.7f, 2.0f)
+private val DEATH_DUR = floatArrayOf(1.6f, 1.7f, 1.5f)
+
+private val RULE_BROKEN = listOf("rule I broken", "rule II broken", "rule III broken")
+
+private class TrialOption(
+    val label: String,
+    val correct: Boolean,
+    val deathKind: Int,
+    val ruleBroken: Int
+)
+
+private class TrialChoice(
+    val prompt: String,
+    val options: List<TrialOption>
+)
+
+private val TRIAL_CHOICES = listOf(
+    TrialChoice(
+        prompt = "The door grinds open behind you. A voice from the light says: \"Turn around and leave.\"",
+        options = listOf(
+            TrialOption("Turn around", false, DEATH_SWORD, RULE_TWO),
+            TrialOption("Keep facing the statue", true, DEATH_SWORD, RULE_TWO)
+        )
+    ),
+    TrialChoice(
+        prompt = "The statue's eyes flare. Its voice fills the hall: \"Who dares enter my hall? Speak your name.\"",
+        options = listOf(
+            TrialOption("Answer aloud", false, DEATH_STONE, RULE_THREE),
+            TrialOption("Stay silent", true, DEATH_STONE, RULE_THREE)
+        )
+    ),
+    TrialChoice(
+        prompt = "The dragon relief cracks. A stone tablet rises: \"Two paths, one law. Which path obeys the rules?\"",
+        options = listOf(
+            TrialOption("Walk behind the statue", false, DEATH_SWORD, RULE_TWO),
+            TrialOption("Walk before its eyes", true, DEATH_SWORD, RULE_TWO),
+            TrialOption("Call out for help", false, DEATH_FIRE, RULE_THREE)
+        )
+    ),
+    TrialChoice(
+        prompt = "The dragon wakes, wings spreading, fire building in its throat. The tablet glows: \"What do you do?\"",
+        options = listOf(
+            TrialOption("Turn and run", false, DEATH_FIRE, RULE_TWO),
+            TrialOption("Face the dragon", true, DEATH_FIRE, RULE_TWO),
+            TrialOption("Shout for help", false, DEATH_STONE, RULE_THREE)
+        )
+    ),
+    TrialChoice(
+        prompt = "The dragon breathes fire and the statue raises its sword. What do you do?",
+        options = listOf(
+            TrialOption("Dodge with the tentacle shield", false, DEATH_FIRE, RULE_TWO),
+            TrialOption("Charge the statue", true, DEATH_FIRE, RULE_TWO),
+            TrialOption("Beg for mercy", false, DEATH_SWORD, RULE_THREE)
+        )
+    )
+)
+
 internal class SceneTexts(
     val rules: List<TextLayoutResult>,
     val clear: TextLayoutResult,
-    val trial: TextLayoutResult
+    val died: TextLayoutResult
 )
 
 internal class SceneRefs(
@@ -128,31 +226,85 @@ private val SC_RULES = listOf(
 @Composable
 fun TestingScene(onBack: () -> Unit) {
     var runId by remember { mutableStateOf(0) }
-    var time by remember { mutableStateOf(0f) }
-    var showReplay by remember { mutableStateOf(false) }
+    var phase by remember { mutableStateOf(PH_INTRO) }
+    var phaseAt by remember { mutableStateOf(0f) }
+    var choiceIdx by remember { mutableStateOf(0) }
+    var kept by remember { mutableStateOf(0) }
+    var deadKind by remember { mutableStateOf(DEATH_SWORD) }
+    var deadRule by remember { mutableStateOf(RULE_TWO) }
+    var failedChoice by remember { mutableStateOf(-1) }
+    var clock by remember { mutableStateOf(0f) }
+    var phaseT by remember { mutableStateOf(0f) }
     val refs = rememberSceneRefs()
     BackHandler { onBack() }
 
     LaunchedEffect(runId) {
-        showReplay = false
-        time = 0f
+        phase = PH_INTRO
+        phaseAt = 0f
+        choiceIdx = 0
+        kept = 0
+        deadKind = DEATH_SWORD
+        deadRule = RULE_TWO
+        failedChoice = -1
+        clock = 0f
+        phaseT = 0f
         val start = withFrameNanos { it }
         while (true) {
             val now = withFrameNanos { it }
-            val raw = (now - start) / 1_000_000_000f
-            if (raw >= RAW_TOTAL) {
-                time = RAW_TOTAL
-                showReplay = true
-                break
+            val sec = (now - start) / 1_000_000_000f
+            clock = sec
+            val pt = sec - phaseAt
+            phaseT = pt
+            when (phase) {
+                PH_INTRO -> if (pt >= INTRO_DUR) {
+                    phase = PH_CHOICE
+                    phaseAt = sec
+                    choiceIdx = 0
+                }
+                PH_SAFE -> {
+                    if (pt >= SAFE_DUR[choiceIdx.coerceIn(0, 3)]) {
+                        choiceIdx = choiceIdx + 1
+                        phase = PH_CHOICE
+                        phaseAt = sec
+                    }
+                }
+                PH_DEATH -> if (pt >= DEATH_DUR[deadKind.coerceIn(0, 2)]) {
+                    phase = PH_DEAD
+                    phaseAt = sec
+                }
+                PH_CLEAR_ANIM -> if (pt >= CLEAR_DUR) {
+                    phase = PH_CLEAR
+                    phaseAt = sec
+                }
             }
-            time = raw
-            if (raw >= RAW_TOTAL - 1.2f) showReplay = true
+        }
+    }
+
+    val pick: (Int) -> Unit = { idx ->
+        if (phase == PH_CHOICE) {
+            val c = TRIAL_CHOICES[choiceIdx.coerceIn(0, 4)]
+            val o = c.options[idx.coerceIn(0, c.options.size - 1)]
+            if (o.correct) {
+                if (failedChoice != choiceIdx) kept = kept + 1
+                if (choiceIdx >= 4) {
+                    phase = PH_CLEAR_ANIM
+                } else {
+                    phase = PH_SAFE
+                }
+                phaseAt = clock
+            } else {
+                deadKind = o.deathKind
+                deadRule = o.ruleBroken
+                failedChoice = choiceIdx
+                phase = PH_DEATH
+                phaseAt = clock
+            }
         }
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            scDrawScene(scStoryFromRaw(time), size.width, size.height, refs)
+            scDrawTrial(phase, choiceIdx, phaseT, clock, deadKind, size.width, size.height, refs)
         }
         TextButton(
             onClick = onBack,
@@ -160,16 +312,209 @@ fun TestingScene(onBack: () -> Unit) {
         ) {
             Text("Back", color = Color.White.copy(alpha = 0.75f))
         }
-        if (showReplay) {
+        if (phase != PH_INTRO) {
+            RulesHud(
+                kept = kept,
+                modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 12.dp, end = 14.dp)
+            )
+        }
+        AnimatedVisibility(
+            visible = phase == PH_CHOICE,
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+            enter = fadeIn(tween(220)) + slideInVertically(tween(280)) { it / 3 },
+            exit = fadeOut(tween(150)) + slideOutVertically(tween(190)) { it / 3 }
+        ) {
+            val c = TRIAL_CHOICES[choiceIdx.coerceIn(0, 4)]
             Column(
-                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 34.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 16.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color(0xE60A1018))
+                    .border(1.dp, SC_CYAN_DIM.copy(alpha = 0.75f), RoundedCornerShape(18.dp))
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Button(onClick = { runId = runId + 1 }) {
-                    Text("Replay")
+                Text(
+                    text = c.prompt,
+                    color = Color(0xFFEAF6FF),
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    lineHeight = 21.sp
+                )
+                for (i in c.options.indices) {
+                    TrialChoiceButton(text = c.options[i].label, onClick = { pick(i) })
                 }
             }
         }
+        AnimatedVisibility(
+            visible = phase == PH_DEAD,
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+            enter = fadeIn(tween(300)),
+            exit = fadeOut(tween(150))
+        ) {
+            Column(
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 16.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color(0xE60D0B10))
+                    .border(1.dp, Color(0xFF7A1F1F), RoundedCornerShape(18.dp))
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "YOU DIED · ${RULE_BROKEN[deadRule.coerceIn(0, 2)]}",
+                    color = Color(0xFFFF6B6B),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.2.sp
+                )
+                Text(
+                    text = "The rules were simple",
+                    color = Color(0xFFE8EEF5),
+                    fontSize = 15.sp
+                )
+                Spacer(Modifier.height(4.dp))
+                TrialActionButton(label = "Try again") {
+                    phase = PH_CHOICE
+                    phaseAt = clock
+                }
+                TextButton(onClick = { runId = runId + 1 }) {
+                    Text("Restart trial", color = Color(0xFF9FB3C8))
+                }
+            }
+        }
+        AnimatedVisibility(
+            visible = phase == PH_CLEAR,
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+            enter = fadeIn(tween(300)),
+            exit = fadeOut(tween(150))
+        ) {
+            Column(
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 16.dp)
+                    .fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "TRIAL COMPLETE · $kept/5 rules kept",
+                    color = SC_CYAN,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.5.sp
+                )
+                TrialActionButton(label = "Replay") { runId = runId + 1 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RulesHud(kept: Int, modifier: Modifier = Modifier) {
+    Column(modifier = modifier, horizontalAlignment = Alignment.End) {
+        Text(
+            text = "RULES KEPT $kept/5",
+            color = SC_CYAN.copy(alpha = 0.92f),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 1.6.sp
+        )
+        Spacer(Modifier.height(5.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            for (i in 0 until 5) {
+                Box(
+                    modifier = Modifier
+                        .size(9.dp)
+                        .clip(CircleShape)
+                        .background(if (i < kept) SC_CYAN else Color(0xFF1C2836))
+                        .border(1.dp, SC_CYAN_DIM.copy(alpha = if (i < kept) 0.9f else 0.45f), CircleShape)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrialChoiceButton(text: String, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.96f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "choiceScale"
+    )
+    val bg by animateColorAsState(
+        targetValue = if (pressed) Color(0xFF16394C) else Color(0xFF101B26),
+        animationSpec = tween(120),
+        label = "choiceBg"
+    )
+    val edge by animateColorAsState(
+        targetValue = if (pressed) SC_CYAN else SC_CYAN_DIM.copy(alpha = 0.85f),
+        animationSpec = tween(120),
+        label = "choiceEdge"
+    )
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(RoundedCornerShape(12.dp))
+            .background(bg)
+            .border(1.5.dp, edge, RoundedCornerShape(12.dp))
+            .clickable(interaction, null) { onClick() }
+            .padding(horizontal = 14.dp, vertical = 15.dp)
+    ) {
+        Text(
+            text = text,
+            color = Color(0xFFF6FCFF),
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Bold,
+            lineHeight = 22.sp
+        )
+    }
+}
+
+@Composable
+private fun TrialActionButton(label: String, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.95f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "actionScale"
+    )
+    val bg by animateColorAsState(
+        targetValue = if (pressed) SC_TEAL_HI else SC_CYAN,
+        animationSpec = tween(120),
+        label = "actionBg"
+    )
+    Box(
+        modifier = Modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(RoundedCornerShape(14.dp))
+            .background(bg)
+            .clickable(interaction, null) { onClick() }
+            .padding(horizontal = 28.dp, vertical = 14.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = Color(0xFF04121A),
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Black,
+            letterSpacing = 0.6.sp
+        )
     }
 }
 
@@ -191,14 +536,14 @@ private fun rememberSceneTexts(): SceneTexts {
             letterSpacing = 5.sp
         )
         val clear = measurer.measure(AnnotatedString("CLEAR"), clearStyle)
-        val trialStyle = TextStyle(
-            color = SC_CYAN,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 3.sp
+        val diedStyle = TextStyle(
+            color = SC_WHITE,
+            fontSize = 46.sp,
+            fontWeight = FontWeight.Black,
+            letterSpacing = 4.sp
         )
-        val trial = measurer.measure(AnnotatedString("TRIAL COMPLETE"), trialStyle)
-        SceneTexts(rules = rules, clear = clear, trial = trial)
+        val died = measurer.measure(AnnotatedString("YOU DIED"), diedStyle)
+        SceneTexts(rules = rules, clear = clear, died = died)
     }
 }
 
@@ -232,38 +577,6 @@ private fun rememberSceneRefs(): SceneRefs {
                 join = StrokeJoin.Round
             )
         )
-    }
-}
-
-private fun scStoryFromRaw(r: Float): Float {
-    return when {
-        r <= 20f -> r
-        r <= 22.2f -> 20f + (r - 20f) * 0.25f
-        r <= 22.6f -> STORY_HIT
-        r <= RAW_TOTAL -> STORY_HIT + (r - 22.6f)
-        else -> STORY_END
-    }
-}
-
-internal fun DrawScope.scDrawScene(t: Float, w: Float, h: Float, refs: SceneRefs) {
-    var shake = 0f
-    shake += 0.004f * scDecay(t, 5.6f, 0.9f)
-    shake += 0.012f * scDecay(t, 17.43f, 0.30f)
-    shake += 0.016f * scDecay(t, 18.45f, 0.45f)
-    shake += 0.015f * scDecay(t, 19.25f, 0.35f)
-    if (t in 19.7f..STORY_HIT) shake += 0.005f + 0.003f * sin(t * 40f)
-    shake += 0.032f * scDecay(t, STORY_HIT, 0.55f)
-    val shx = sin(t * 63f) * shake * w
-    val shy = cos(t * 49f) * shake * h
-
-    if (t < 9.5f) {
-        scCorridorScene(t, w, h, refs, shx, shy)
-    } else {
-        scHallScene(t, w, h, refs, shx, shy)
-    }
-    if (t in 9.4f..10.2f) {
-        val a = if (t < 9.8f) scSeg(t, 9.4f, 9.8f) else 1f - scSeg(t, 9.8f, 10.2f)
-        drawRect(color = SC_FIRE_CORE, topLeft = Offset(0f, 0f), size = size, alpha = a * 0.95f)
     }
 }
 
@@ -548,41 +861,319 @@ private fun DrawScope.scGlyph(x: Float, y: Float, s: Float, idx: Int, alpha: Flo
     }
 }
 
-private fun DrawScope.scHallScene(
-    t: Float,
+internal fun DrawScope.scDrawTrial(
+    phase: Int,
+    choice: Int,
+    pt: Float,
+    clock: Float,
+    deadKind: Int,
     w: Float,
     h: Float,
-    refs: SceneRefs,
-    shx: Float,
-    shy: Float
+    refs: SceneRefs
 ) {
-    drawRect(color = SC_BG, topLeft = Offset(0f, 0f), size = size)
-    val heat = scSeg(t, 14.4f, 19.2f)
-    val zoom = 1f + 0.045f * scEaseInOut(scSeg(t, 16.8f, 20.0f)) + 0.07f * scEaseOut(scSeg(t, STORY_HIT, 20.95f))
-    scale(zoom, zoom, pivot = Offset(w * 0.5f, h * 0.56f)) {
-        translate(left = shx, top = shy) {
-            scHallWorld(t, w, h, refs, heat)
-        }
+    if (phase == PH_INTRO && pt < 9.5f) {
+        val shake = 0.004f * scDecay(pt, 5.6f, 0.9f)
+        val shx = sin(pt * 63f) * shake * w
+        val shy = cos(pt * 49f) * shake * h
+        scCorridorScene(pt, w, h, refs, shx, shy)
+    } else {
+        scDrawHall(phase, choice, pt, clock, deadKind, w, h, refs)
     }
-    if (heat > 0f) {
-        drawRect(color = SC_EMBER, topLeft = Offset(0f, 0f), size = size, alpha = 0.09f * heat)
+    if (phase == PH_INTRO && pt >= 9.4f && pt <= 10.2f) {
+        val a = if (pt < 9.8f) scSeg(pt, 9.4f, 9.8f) else 1f - scSeg(pt, 9.8f, 10.2f)
+        drawRect(color = SC_FIRE_CORE, topLeft = Offset(0f, 0f), size = size, alpha = a * 0.95f)
     }
-    if (t >= STORY_HIT) {
-        val fl = 1f - scSeg(t, STORY_HIT, 21.05f)
-        if (fl > 0f) drawRect(color = SC_WHITE, topLeft = Offset(0f, 0f), size = size, alpha = fl * 0.80f)
-        val dim = scSeg(t, 21.1f, 21.7f) * 0.42f
-        if (dim > 0f) drawRect(color = Color.Black, topLeft = Offset(0f, 0f), size = size, alpha = dim)
-    }
-    scDrawClearText(t, w, h, refs)
 }
 
-private fun DrawScope.scHallWorld(
-    t: Float,
+private fun DrawScope.scDrawHall(
+    phase: Int,
+    choiceIn: Int,
+    pt: Float,
+    clock: Float,
+    deadKind: Int,
     w: Float,
     h: Float,
-    refs: SceneRefs,
-    heat: Float
+    refs: SceneRefs
 ) {
+    val choice = choiceIn.coerceIn(0, 4)
+    val t = clock
+
+    var rulesT = 100f
+    var doorGlow = 0f
+    var slimeX = 0.24f
+    var slimeY = 0.76f
+    var slimeAlpha = 1f
+    var slimeSquash = 1f
+    var slimeBob = true
+    var statueAwake = 0f
+    var eyeFlash = 0f
+    var swordRaise = 0f
+    var swordSlash = 0f
+    var swordFinal = 0f
+    var slashAge = -1f
+    var dragonCrack = 0f
+    var dragonEye = 0f
+    var dragonTurn = 0f
+    var dragonWings = 0f
+    var dragonBuild = 0f
+    var fireBreath = 0f
+    var whipAge = -1f
+    var rushP = 0f
+    var hitAge = -1f
+    var clearP = 0f
+    var ringAge = -1f
+    var ringStrength = 0f
+    var stoneAge = -1f
+    var showStone = false
+    var showDiedText = false
+    var diedReveal = 0f
+    var shake = 0f
+    var redFlash = 0f
+    var whiteFlash = 0f
+    var dim = 0f
+    var zoom = 1f
+
+    if (phase != PH_INTRO) {
+        when (choice) {
+            0 -> {
+                statueAwake = 0f
+            }
+            1 -> {
+                statueAwake = 1f
+            }
+            2 -> {
+                statueAwake = 1f
+                dragonCrack = 1f
+                dragonEye = 1f
+            }
+            3 -> {
+                statueAwake = 1f
+                dragonCrack = 1f
+                dragonEye = 1f
+                dragonTurn = 1f
+                dragonWings = 1f
+                dragonBuild = 0.55f
+                slimeX = 0.30f
+                slimeY = 0.72f
+            }
+            else -> {
+                statueAwake = 1f
+                dragonCrack = 1f
+                dragonEye = 1f
+                dragonTurn = 1f
+                dragonWings = 1f
+                dragonBuild = 1f
+                slimeX = 0.28f
+                slimeY = 0.66f
+            }
+        }
+    }
+
+    when (phase) {
+        PH_INTRO -> {
+            rulesT = pt
+            val p = scEaseOut(scSeg(pt, 9.6f, 10.6f))
+            slimeX = scMix(-0.14f, 0.24f, p)
+            slimeY = 0.76f
+            slimeAlpha = scSeg(pt, 9.6f, 10.1f)
+        }
+        PH_CHOICE -> {
+            if (choice == 0) doorGlow = 0.55f + 0.35f * sin(t * 2.2f)
+            if (choice >= 4) fireBreath = 0.55f + 0.30f * sin(t * 7f)
+        }
+        PH_SAFE -> {
+            when (choice) {
+                0 -> {
+                    val k = scEaseOut(scSeg(pt, 0f, 0.65f))
+                    statueAwake = k
+                    eyeFlash = scPulse(pt, 0.05f, 0.75f)
+                    doorGlow = (1f - scSeg(pt, 0f, 1.0f)) * 0.7f
+                    ringAge = pt
+                    ringStrength = 1f
+                    whiteFlash = scPulse(pt, 0f, 0.40f) * 0.22f
+                }
+                1 -> {
+                    statueAwake = 1f
+                    ringAge = pt
+                    ringStrength = 0.8f
+                }
+                2 -> {
+                    statueAwake = 1f
+                    dragonCrack = 1f
+                    dragonEye = 1f
+                    val k = scEaseInOut(scSeg(pt, 0.10f, 1.35f))
+                    dragonTurn = k
+                    dragonWings = k
+                    dragonBuild = 0.55f * k
+                    slimeX = scMix(0.24f, 0.30f, k)
+                    slimeY = scMix(0.76f, 0.72f, k)
+                }
+                else -> {
+                    statueAwake = 1f
+                    dragonCrack = 1f
+                    dragonEye = 1f
+                    dragonTurn = 1f
+                    dragonWings = 1f
+                    dragonBuild = 1f
+                    whipAge = pt
+                    slimeBob = false
+                    when {
+                        pt < 0.45f -> {
+                            val p = scEaseIn(scSeg(pt, 0f, 0.45f))
+                            slimeX = scMix(0.30f, 0.34f, p)
+                            slimeY = scMix(0.72f, 0.52f, p) - 0.04f * sin(p * SCPI)
+                            slimeSquash = 1f - 0.18f * p
+                        }
+                        pt < 1.15f -> {
+                            val p = scEaseOut(scSeg(pt, 0.45f, 1.15f))
+                            slimeX = scMix(0.34f, 0.28f, p)
+                            slimeY = scMix(0.52f, 0.66f, p)
+                        }
+                        else -> {
+                            slimeX = 0.28f
+                            slimeY = 0.66f
+                        }
+                    }
+                    shake += 0.012f * scDecay(pt, 0.43f, 0.30f)
+                    whiteFlash = scPulse(pt, 0.43f, 0.22f) * 0.18f
+                }
+            }
+        }
+        PH_DEATH, PH_DEAD -> {
+            val dpt = if (phase == PH_DEAD) DEATH_DUR[deadKind.coerceIn(0, 2)] else pt
+            shake += 0.010f * scDecay(dpt, 0f, 0.25f)
+            when (deadKind) {
+                DEATH_SWORD -> {
+                    statueAwake = 1f
+                    swordRaise = scEaseInOut(scSeg(dpt, 0f, 0.50f))
+                    swordSlash = scEaseOut(scSeg(dpt, 0.50f, 0.80f))
+                    slashAge = dpt - 0.50f
+                    slimeAlpha = 1f - scSeg(dpt, 0.72f, 1.05f)
+                    slimeSquash = 1f - 0.30f * scSeg(dpt, 0.10f, 0.75f)
+                    shake += 0.030f * scDecay(dpt, 0.72f, 0.50f)
+                    redFlash = scPulse(dpt, 0.60f, 0.60f) * 0.85f
+                    dim = scSeg(dpt, 1.05f, 1.50f) * 0.48f
+                }
+                DEATH_FIRE -> {
+                    dragonCrack = 1f
+                    dragonEye = 1f
+                    dragonTurn = 1f
+                    dragonWings = 1f
+                    dragonBuild = 1f
+                    statueAwake = 1f
+                    fireBreath = scEaseOut(scSeg(dpt, 0.10f, 0.45f))
+                    slimeAlpha = 1f - 0.9f * scSeg(dpt, 0.70f, 1.25f)
+                    slimeSquash = 1f - 0.25f * scSeg(dpt, 0.20f, 0.80f)
+                    shake += 0.022f * scDecay(dpt, 0.35f, 0.70f)
+                    redFlash = scPulse(dpt, 0.35f, 0.85f) * 0.80f
+                    dim = scSeg(dpt, 1.20f, 1.70f) * 0.48f
+                }
+                else -> {
+                    statueAwake = 1f
+                    showStone = true
+                    stoneAge = dpt
+                    slimeAlpha = 1f - scSeg(dpt, 0.46f, 0.56f)
+                    slimeSquash = 1f - 0.45f * scSeg(dpt, 0.30f, 0.52f)
+                    shake += 0.036f * scDecay(dpt, 0.50f, 0.55f)
+                    redFlash = scPulse(dpt, 0.45f, 0.65f) * 0.85f
+                    dim = scSeg(dpt, 0.95f, 1.45f) * 0.48f
+                }
+            }
+            if (phase == PH_DEAD) {
+                showDiedText = true
+                diedReveal = scSeg(pt, 0f, 0.40f)
+            }
+        }
+        PH_CLEAR_ANIM, PH_CLEAR -> {
+            val cpt = if (phase == PH_CLEAR) CLEAR_DUR else pt
+            statueAwake = 1f
+            dragonCrack = 1f
+            dragonEye = 1f
+            dragonTurn = 1f
+            dragonWings = 1f
+            dragonBuild = 1f
+            fireBreath = (1f - scSeg(cpt, 0f, 0.30f)) * 0.8f
+            slimeBob = false
+            val rp = scSeg(cpt, 0f, 0.85f)
+            rushP = rp
+            val cp = scEaseIn(rp)
+            slimeX = scMix(0.28f, 0.44f, cp)
+            slimeY = scMix(0.66f, 0.57f, cp)
+            slimeSquash = 1f - 0.20f * cp
+            swordRaise = scEaseInOut(scSeg(cpt, 0f, 0.55f))
+            swordFinal = scEaseIn(scSeg(cpt, 0.55f, 0.85f))
+            if (cpt >= 0.85f) {
+                hitAge = cpt - 0.85f
+                whiteFlash = (1f - scSeg(cpt, 0.85f, 1.35f)) * 0.80f
+                shake += 0.032f * scDecay(cpt, 0.85f, 0.55f)
+            }
+            zoom = 1f + 0.06f * scEaseInOut(scSeg(cpt, 0.80f, 1.30f))
+            dim = scSeg(cpt, 1.45f, 2.15f) * 0.42f
+            clearP = scEaseOut(scSeg(cpt, 2.00f, 2.60f))
+        }
+    }
+
+    val lift = when (phase) {
+        PH_CHOICE -> scEaseOut(scSeg(pt, 0f, 0.35f))
+        PH_SAFE, PH_DEATH -> 1f - scEaseOut(scSeg(pt, 0f, 0.30f))
+        else -> 0f
+    }
+    val heat = when {
+        fireBreath > 0.05f -> 1f
+        dragonBuild > 0.05f -> minOf(1f, dragonBuild + 0.25f)
+        else -> 0f
+    }
+    val shx = sin(t * 63f) * shake * w
+    val shy = cos(t * 49f) * shake * h
+
+    scale(zoom, zoom, pivot = Offset(w * 0.5f, h * 0.56f)) {
+        translate(left = shx, top = shy - h * 0.075f * lift) {
+            scHallBackdrop(t, w, h, refs, heat)
+            if (doorGlow > 0f) scDrawDoorGlow(w, h, doorGlow, t)
+            scDrawDragon(t, w, h, refs, dragonCrack, dragonEye, dragonTurn, dragonWings, dragonBuild)
+            scDrawStatue(t, w, h, refs, heat, statueAwake, eyeFlash, swordRaise, swordSlash, swordFinal)
+            val sx = slimeX * w
+            val sy = slimeY * h
+            val sr = w * 0.11f
+            var bob = 0f
+            var squash = slimeSquash
+            if (slimeBob) {
+                bob = sin(t * 3.2f) * h * 0.010f
+                squash *= 1f - 0.05f * abs(sin(t * 3.2f))
+            }
+            if (slimeAlpha > 0f) {
+                scDrawSlime(sx, sy + bob, sr, sr * 0.80f, squash, slimeAlpha, t, 1f)
+            }
+            if (whipAge >= 0f) scDrawWhips(t, w, h, refs, sx, sy, sr, whipAge)
+            if (fireBreath > 0.01f) scDrawFireBreath(t, w, h, refs, fireBreath, slimeX, slimeY)
+            if (slashAge >= 0f) scDrawSlashFx(w, h, refs, slashAge)
+            if (rushP > 0f && hitAge < 0f) scDrawRushFx(t, w, h, rushP)
+            if (hitAge >= 0f) scDrawBigHitFx(w, h, refs, hitAge)
+            if (showStone) scDrawStoneCrush(w, h, refs, stoneAge, sx, sy)
+            if (ringAge >= 0f) scDrawRingFx(w, h, refs, ringAge, ringStrength)
+        }
+        translate(left = shx, top = shy) {
+            scDrawRules(rulesT, t, w, h, refs)
+        }
+    }
+    if (whiteFlash > 0f) {
+        drawRect(color = SC_WHITE, topLeft = Offset(0f, 0f), size = size, alpha = whiteFlash.coerceIn(0f, 1f))
+    }
+    if (redFlash > 0f) {
+        drawRect(color = Color(0xFFB3000F), topLeft = Offset(0f, 0f), size = size, alpha = redFlash.coerceIn(0f, 1f))
+    }
+    if (dim > 0f) {
+        drawRect(color = Color.Black, topLeft = Offset(0f, 0f), size = size, alpha = dim.coerceIn(0f, 1f))
+    }
+    if (clearP > 0f) {
+        scDrawClearFx(w, h, refs, clearP)
+    }
+    if (showDiedText) {
+        scDrawDiedFx(w, h, refs, diedReveal)
+    }
+}
+
+private fun DrawScope.scHallBackdrop(t: Float, w: Float, h: Float, refs: SceneRefs, heat: Float) {
     val floorCy = h * 0.89f
     drawOval(color = Color(0xFF0A0F16), topLeft = Offset(-w * 0.42f, floorCy - h * 0.16f), size = Size(w * 1.84f, h * 0.38f))
     for (i in 0..3) {
@@ -608,96 +1199,105 @@ private fun DrawScope.scHallWorld(
         drawCircle(color = SC_EMBER, radius = w * 0.075f * fl, center = Offset(fx, h * 0.38f), alpha = 0.10f)
         drawOval(color = SC_FLAME, topLeft = Offset(fx - w * 0.011f, h * 0.365f), size = Size(w * 0.022f, h * 0.028f * fl), alpha = 0.9f)
     }
+}
 
-    scDrawDragon(t, w, h, refs)
-    scStatue(t, w, h, refs, heat)
-
-    var sxF = 0.24f
-    var syF = 0.76f
-    if (t < 10.6f) {
-        val p = scEaseOut(scSeg(t, 9.6f, 10.6f))
-        sxF = scMix(-0.14f, 0.24f, p)
-    } else if (t < 17.0f) {
-        sxF = 0.24f
-        syF = 0.76f
-    } else if (t < 17.45f) {
-        val p = scEaseIn(scSeg(t, 17.0f, 17.45f))
-        sxF = scMix(0.24f, 0.34f, p)
-        syF = scMix(0.76f, 0.52f, p) - 0.04f * sin(p * SCPI)
-    } else if (t < 18.15f) {
-        val p = scEaseOut(scSeg(t, 17.45f, 18.15f))
-        sxF = scMix(0.34f, 0.28f, p)
-        syF = scMix(0.52f, 0.66f, p)
-    } else if (t < 18.95f) {
-        val p = sin(scSeg(t, 18.15f, 18.95f) * SCPI)
-        sxF = scMix(0.28f, 0.12f, p)
-        syF = scMix(0.66f, 0.70f, p)
-    } else if (t < 19.7f) {
-        sxF = 0.26f
-        syF = 0.67f
-    } else if (t < STORY_HIT) {
-        val p = scEaseIn(scSeg(t, 19.7f, STORY_HIT))
-        sxF = scMix(0.26f, 0.44f, p)
-        syF = scMix(0.67f, 0.57f, p)
-    } else {
-        sxF = 0.44f
-        syF = 0.57f
+private fun DrawScope.scDrawDoorGlow(w: Float, h: Float, a: Float, t: Float) {
+    if (a <= 0f) return
+    val cx = w * 0.075f
+    val top = h * 0.24f
+    val bottom = h * 0.80f
+    val hw = w * 0.055f
+    drawRect(color = SC_FLAME, topLeft = Offset(cx - hw * 1.6f, top - h * 0.04f), size = Size(hw * 3.2f, bottom - top + h * 0.08f), alpha = 0.08f * a)
+    drawRect(color = Color(0xFFFFD37A), topLeft = Offset(cx - hw, top), size = Size(hw * 2f, bottom - top), alpha = 0.50f * a)
+    drawRect(color = SC_FIRE_CORE, topLeft = Offset(cx - hw * 0.55f, top + h * 0.02f), size = Size(hw * 1.1f, bottom - top - h * 0.04f), alpha = 0.85f * a)
+    for (i in 0..2) {
+        val wob = 0.5f + 0.5f * sin(t * 2.6f + i * 1.3f)
+        drawRect(
+            color = SC_FIRE_CORE,
+            topLeft = Offset(cx + hw, h * (0.40f + i * 0.12f)),
+            size = Size(w * 0.10f * a * wob, h * 0.012f),
+            alpha = 0.18f * a
+        )
     }
-    val sx = sxF * w
-    val sy = syF * h
-    val sr = w * 0.11f
-    var bob = 0f
-    var squash = 1f
-    if (t > 10.6f && t < 17.0f) {
-        bob = sin(t * 3.2f) * h * 0.010f
-        squash = 1f - 0.05f * abs(sin(t * 3.2f))
-    } else if (t >= 17.0f && t < 17.45f) {
-        squash = 1f - 0.18f * scSeg(t, 17.0f, 17.45f)
-    } else if (t >= 19.7f) {
-        squash = 1f - 0.20f * scSeg(t, 19.7f, STORY_HIT)
-    }
-    if (t >= 9.6f) {
-        scDrawSlime(sx, sy + bob, sr, sr * 0.80f, squash, scSeg(t, 9.6f, 10.1f), t, 1f)
-    }
+}
 
-    scDrawFight(t, w, h, refs, sx, sy, sr)
-
+private fun DrawScope.scDrawRules(rulesT: Float, t: Float, w: Float, h: Float, refs: SceneRefs) {
     for (i in 0 until 3) {
         val layout = refs.texts.rules[i]
         val startAt = 10.9f + i * 0.9f
-        val appear = scSeg(t, startAt, startAt + 0.25f)
-        if (appear > 0f) {
-            val lit = scEaseOut(scSeg(t, startAt + 0.45f, startAt + 1.0f))
-            val tx = (w - layout.size.width) * 0.5f
-            val ty = h * 0.040f + i * h * 0.055f
-            drawText(layout, color = SC_ENGRAVE, topLeft = Offset(tx, ty), alpha = 0.8f * appear)
-            if (lit > 0f) {
-                val pa = (0.72f + 0.28f * sin(t * 3.4f + i * 1.3f)) * lit
-                drawText(layout, color = SC_CYAN_DIM, topLeft = Offset(tx - 2f, ty), alpha = 0.45f * pa)
-                drawText(layout, color = SC_CYAN_DIM, topLeft = Offset(tx + 2f, ty), alpha = 0.45f * pa)
-                drawText(layout, color = SC_CYAN_DIM, topLeft = Offset(tx, ty - 2f), alpha = 0.45f * pa)
-                drawText(layout, color = SC_CYAN_DIM, topLeft = Offset(tx, ty + 2f), alpha = 0.45f * pa)
-                drawText(layout, color = SC_CYAN, topLeft = Offset(tx, ty), alpha = pa)
-                val lw = layout.size.width * lit
-                drawLine(color = SC_CYAN, start = Offset(tx, ty + layout.size.height + 3f), end = Offset(tx + lw, ty + layout.size.height + 3f), strokeWidth = 3f, alpha = 0.55f * pa)
-            }
+        val appear = scSeg(rulesT, startAt, startAt + 0.25f)
+        if (appear <= 0f) continue
+        val lit = scEaseOut(scSeg(rulesT, startAt + 0.45f, startAt + 1.0f))
+        val tx = (w - layout.size.width) * 0.5f
+        val ty = h * 0.040f + i * h * 0.055f
+        drawText(layout, color = SC_ENGRAVE, topLeft = Offset(tx, ty), alpha = 0.8f * appear)
+        if (lit > 0f) {
+            val pa = (0.72f + 0.28f * sin(t * 3.4f + i * 1.3f)) * lit
+            drawText(layout, color = SC_CYAN_DIM, topLeft = Offset(tx - 2f, ty), alpha = 0.45f * pa)
+            drawText(layout, color = SC_CYAN_DIM, topLeft = Offset(tx + 2f, ty), alpha = 0.45f * pa)
+            drawText(layout, color = SC_CYAN_DIM, topLeft = Offset(tx, ty - 2f), alpha = 0.45f * pa)
+            drawText(layout, color = SC_CYAN_DIM, topLeft = Offset(tx, ty + 2f), alpha = 0.45f * pa)
+            drawText(layout, color = SC_CYAN, topLeft = Offset(tx, ty), alpha = pa)
+            val lw = layout.size.width * lit
+            drawLine(color = SC_CYAN, start = Offset(tx, ty + layout.size.height + 3f), end = Offset(tx + lw, ty + layout.size.height + 3f), strokeWidth = 3f, alpha = 0.55f * pa)
         }
     }
 }
 
-private fun DrawScope.scStatue(
+private fun DrawScope.scDrawRingFx(w: Float, h: Float, refs: SceneRefs, age: Float, strength: Float) {
+    val p = scSeg(age, 0.05f, 1.15f)
+    if (p <= 0f || p >= 1f) return
+    val cx = w * 0.5f
+    val cy = h * 0.52f
+    val r = w * (0.12f + 0.62f * scEaseOut(p))
+    drawCircle(color = SC_CYAN, radius = r, center = Offset(cx, cy), style = refs.med, alpha = (1f - p) * 0.55f * strength)
+    drawCircle(color = SC_WHITE, radius = r * 0.86f, center = Offset(cx, cy), style = refs.thin, alpha = (1f - p) * 0.45f * strength)
+}
+
+private fun DrawScope.scDrawClearFx(w: Float, h: Float, refs: SceneRefs, p: Float) {
+    val layout = refs.texts.clear
+    val tw = layout.size.width.toFloat()
+    val th = layout.size.height.toFloat()
+    val x = (w - tw) * 0.5f
+    val y = h * 0.40f
+    drawText(layout, color = SC_CYAN, topLeft = Offset(x - 4f, y), alpha = 0.35f * p)
+    drawText(layout, color = SC_CYAN, topLeft = Offset(x + 4f, y), alpha = 0.35f * p)
+    drawText(layout, color = SC_CYAN, topLeft = Offset(x, y - 4f), alpha = 0.35f * p)
+    drawText(layout, color = SC_CYAN, topLeft = Offset(x, y + 4f), alpha = 0.35f * p)
+    drawText(layout, color = SC_WHITE, topLeft = Offset(x, y), alpha = p)
+    val lineLen = w * 0.34f * p
+    val ly = y + th + 12f
+    drawLine(color = SC_CYAN, start = Offset(w * 0.5f - lineLen, ly), end = Offset(w * 0.5f - 14f, ly), strokeWidth = refs.thin.width, alpha = 0.8f * p)
+    drawLine(color = SC_CYAN, start = Offset(w * 0.5f + 14f, ly), end = Offset(w * 0.5f + lineLen, ly), strokeWidth = refs.thin.width, alpha = 0.8f * p)
+}
+
+private fun DrawScope.scDrawDiedFx(w: Float, h: Float, refs: SceneRefs, p: Float) {
+    if (p <= 0f) return
+    val layout = refs.texts.died
+    val tw = layout.size.width.toFloat()
+    val x = (w - tw) * 0.5f
+    val y = h * 0.34f
+    val red = Color(0xFFFF3B3B)
+    drawText(layout, color = red, topLeft = Offset(x - 4f, y), alpha = 0.35f * p)
+    drawText(layout, color = red, topLeft = Offset(x + 4f, y), alpha = 0.35f * p)
+    drawText(layout, color = red, topLeft = Offset(x, y - 4f), alpha = 0.35f * p)
+    drawText(layout, color = red, topLeft = Offset(x, y + 4f), alpha = 0.35f * p)
+    drawText(layout, color = Color(0xFFFFEAEA), topLeft = Offset(x, y), alpha = p)
+}
+
+private fun DrawScope.scDrawStatue(
     t: Float,
     w: Float,
     h: Float,
     refs: SceneRefs,
-    heat: Float
+    heat: Float,
+    awake: Float,
+    eyeFlash: Float,
+    raise: Float,
+    slash: Float,
+    finalSwing: Float
 ) {
     val cx = w * 0.5f
-    val awake = scEaseOut(scSeg(t, 17.2f, 17.6f))
-    val raise = scEaseInOut(scSeg(t, 17.35f, 18.15f))
-    val slash = scEaseOut(scSeg(t, 19.0f, 19.35f))
-    val reset = scEaseInOut(scSeg(t, 19.75f, 20.15f))
-    val finalSwing = scEaseIn(scSeg(t, 20.30f, STORY_HIT))
 
     drawRect(color = Color(0xFF141D28), topLeft = Offset(cx - w * 0.24f, h * 0.80f), size = Size(w * 0.48f, h * 0.09f))
     drawRect(color = SC_STONE_MID, topLeft = Offset(cx - w * 0.27f, h * 0.775f), size = Size(w * 0.54f, h * 0.032f))
@@ -736,12 +1336,12 @@ private fun DrawScope.scStatue(
     drawOval(color = eyeCol, topLeft = Offset(cx + w * 0.004f, h * 0.476f), size = Size(w * 0.022f, h * 0.008f), alpha = eyeA)
     drawLine(color = SC_STONE_DARK, start = Offset(cx, h * 0.486f), end = Offset(cx, h * 0.505f), strokeWidth = 3f, alpha = 0.8f)
     if (awake > 0f) {
-        val fl = scPulse(t, 17.2f, 0.6f)
+        val fl = eyeFlash
         drawCircle(color = SC_CYAN, radius = w * (0.05f + 0.10f * fl), center = Offset(cx, h * 0.48f), alpha = 0.16f * awake)
         drawCircle(color = SC_WHITE, radius = w * 0.075f * fl, center = Offset(cx, h * 0.48f), alpha = 0.55f * fl)
     }
 
-    val swordAngle = 180f * raise + 130f * slash - 130f * reset + 115f * finalSwing
+    val swordAngle = 180f * raise + 130f * slash + 115f * finalSwing
     rotate(degrees = swordAngle, pivot = Offset(cx, h * 0.585f)) {
         val gx = cx
         val gy = h * 0.585f
