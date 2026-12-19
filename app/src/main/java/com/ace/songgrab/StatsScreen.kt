@@ -83,14 +83,34 @@ fun StatsScreen(onBack: () -> Unit) {
         }
         Spacer(Modifier.height(8.dp))
         Text("Saved files", style = MaterialTheme.typography.titleMedium)
-        Text("$historyCount files in history", style = MaterialTheme.typography.bodyMedium)
-        Text("${formatByteSize(totalSize)} total size", style = MaterialTheme.typography.bodyMedium)
+        AnimatedCount(
+            value = historyCount.toLong(),
+            textStyle = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            format = { "$it files in history" }
+        )
+        AnimatedCount(
+            value = totalSize,
+            textStyle = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            format = { "${formatByteSize(it)} total size" }
+        )
         Spacer(Modifier.height(10.dp))
         Text("Phone storage", style = MaterialTheme.typography.titleMedium)
-        Text("${formatByteSize(storage.first)} free of ${formatByteSize(storage.second)}", style = MaterialTheme.typography.bodyMedium)
+        AnimatedCount(
+            value = storage.first,
+            textStyle = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            format = { "${formatByteSize(it)} free of ${formatByteSize(storage.second)}" }
+        )
         Spacer(Modifier.height(10.dp))
         Text("Cache", style = MaterialTheme.typography.titleMedium)
-        Text("${formatByteSize(cacheSize)} temp download / cache used", style = MaterialTheme.typography.bodyMedium)
+        AnimatedCount(
+            value = cacheSize,
+            textStyle = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            format = { "${formatByteSize(it)} temp download / cache used" }
+        )
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = {
