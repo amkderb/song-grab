@@ -38,17 +38,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
@@ -62,16 +67,24 @@ import kotlin.math.cos
  * Full-screen animated download view over DownloadHub state.
  * Purely a view: closing it (the X or back) never touches the queue.
  *
- * Opening timeline: the download button's green grows out of its own spot
- * until it fills the screen (Expand), the green dims down to black (ToBlack),
- * the Sonar logo fades in (Logo), then the pulsing progress bar runs (Running).
+ * Opening timeline: an exact replica of the tapped Download button (same pill,
+ * same rect, same label) sits on the button and swells out to fill the screen
+ * (Expand), the green dims down to black (ToBlack), the Sonar logo fades in
+ * (Logo), then the pulsing progress bar runs (Running).
  */
 private enum class OverlayStage { Expand, ToBlack, Logo, Running }
 
 @Composable
-fun DownloadOverlay(origin: Offset?, onClose: () -> Unit) {
+fun DownloadOverlay(origin: Rect?, onClose: () -> Unit) {
     BackHandler { onClose() }
     val accent = MaterialTheme.colorScheme.primary
+    val onAccent = MaterialTheme.colorScheme.onPrimary
+    val textMeasurer = rememberTextMeasurer()
+    val labelStyle = MaterialTheme.typography.labelLarge.copy(color = onAccent)
+    val labelLayout = remember(textMeasurer, labelStyle) {
+        textMeasurer.measure("Download", labelStyle)
+    }
+    val density = LocalDensity.current
     val queue = DownloadHub.queue
     val active = queue.filter { it.status == QueueStatus.DOWNLOADING || it.status == QueueStatus.QUEUED }
     val current = queue.firstOrNull { it.status == QueueStatus.DOWNLOADING } ?: active.firstOrNull()
@@ -91,7 +104,7 @@ fun DownloadOverlay(origin: Offset?, onClose: () -> Unit) {
     LaunchedEffect(Unit) {
         expand.animateTo(
             targetValue = 1f,
-            animationSpec = tween(durationMillis = 430, easing = FastOutSlowInEasing)
+            animationSpec = tween(durationMillis = 500, easing = FastOutSlowInEasing)
         )
         stage = OverlayStage.ToBlack
         if (doneNow) {
@@ -126,8 +139,25 @@ fun DownloadOverlay(origin: Offset?, onClose: () -> Unit) {
 
     val w = rootSize.width.toFloat()
     val h = rootSize.height.toFloat()
-    val startX = if (origin != null && w > 0f) origin.x - boxInRoot.x else w * 0.5f
-    val startY = if (origin != null && h > 0f) origin.y - boxInRoot.y else h * 0.88f
+    val fallbackW = with(density) { 90.dp.toPx() }
+    val fallbackH = with(density) { 36.dp.toPx() }
+    val startRect = if (origin != null && w > 0f && h > 0f) {
+        Rect(
+            left = origin.left - boxInRoot.x,
+            top = origin.top - boxInRoot.y,
+            right = origin.right - boxInRoot.x,
+            bottom = origin.bottom - boxInRoot.y
+        )
+    } else {
+        val cx = w * 0.5f
+        val cy = h * 0.88f
+        Rect(
+            left = cx - fallbackW / 2f,
+            top = cy - fallbackH / 2f,
+            right = cx + fallbackW / 2f,
+            bottom = cy + fallbackH / 2f
+        )
+    }
 
     Box(
         modifier = Modifier
@@ -144,22 +174,38 @@ fun DownloadOverlay(origin: Offset?, onClose: () -> Unit) {
             if (e >= 1f) {
                 drawRect(color = fill)
             } else {
-                val s = 1f - (1f - e) * (1f - e) * (1f - e)
-                val cx = startX.coerceIn(0f, cw)
-                val cy = startY.coerceIn(0f, ch)
-                val bw = 90.dp.toPx()
-                val bh = 36.dp.toPx()
-                val l = (cx - bw / 2f) * (1f - s)
-                val r = (cx + bw / 2f) + (cw - (cx + bw / 2f)) * s
-                val t = (cy - bh / 2f) * (1f - s)
-                val b = (cy + bh / 2f) + (ch - (cy + bh / 2f)) * s
-                val corner = (bh / 2f) * (1f - s)
+                // dim the screen (and the original button) under the swelling replica
+                if (e > 0f) drawRect(color = Color.Black.copy(alpha = 0.55f * e))
+                val l = mix(startRect.left, 0f, e)
+                val t = mix(startRect.top, 0f, e)
+                val r = mix(startRect.right, cw, e)
+                val b = mix(startRect.bottom, ch, e)
+                val startCorner = minOf(startRect.width, startRect.height) / 2f
+                val corner = mix(startCorner, 0f, e)
+                // the real button's pill and its rect, swelling out to fill the screen
                 drawRoundRect(
                     color = fill,
                     topLeft = Offset(l, t),
                     size = Size(r - l, b - t),
                     cornerRadius = CornerRadius(corner, corner)
                 )
+                val labelAlpha = (1f - ((e - 0.62f) / 0.38f)).coerceIn(0f, 1f)
+                if (labelAlpha > 0f) {
+                    val cx = (l + r) / 2f
+                    val cy = (t + b) / 2f
+                    val ratio = if (startRect.height > 0f) (b - t) / startRect.height else 1f
+                    val labelScale = ratio.coerceAtLeast(1f).coerceAtMost(18f)
+                    scale(scaleX = labelScale, scaleY = labelScale, pivot = Offset(cx, cy)) {
+                        drawText(
+                            textLayoutResult = labelLayout,
+                            topLeft = Offset(
+                                cx - labelLayout.size.width / 2f,
+                                cy - labelLayout.size.height / 2f
+                            ),
+                            alpha = labelAlpha
+                        )
+                    }
+                }
             }
         }
 
@@ -435,3 +481,5 @@ private fun ProgressCaption(
         color = Color.White.copy(alpha = 0.7f)
     )
 }
+
+private fun mix(from: Float, to: Float, t: Float): Float = from + (to - from) * t
