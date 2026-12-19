@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package com.ace.songgrab
 
 import android.Manifest
@@ -8,6 +10,34 @@ import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -96,7 +126,7 @@ private data class ResultRowState(
 private class ResultRowActions(
     val onToggle: () -> Unit,
     val onPreview: () -> Unit,
-    val onDownload: () -> Unit,
+    val onDownload: (Offset) -> Unit,
     val onShare: () -> Unit,
     val onLyrics: () -> Unit
 )
@@ -221,6 +251,9 @@ fun SonarScreen(
     var searchMode by remember { mutableStateOf("all") }
     var historySort by remember { mutableStateOf("newest") }
     var online by remember { mutableStateOf(isOnline(context)) }
+    var overlayOpen by remember { mutableStateOf(false) }
+    var overlayOrigin by remember { mutableStateOf<Offset?>(null) }
+    var rootSize by remember { mutableStateOf(IntSize.Zero) }
     LaunchedEffect(Unit) {
         while (true) {
             delay(5000)
@@ -247,6 +280,7 @@ fun SonarScreen(
         pending = null
         if (granted && item != null) {
             DownloadHub.enqueue(context, item.first, item.second)
+            overlayOpen = true
         } else if (!granted) {
             Toast.makeText(context, "Storage permission is needed to save", Toast.LENGTH_SHORT).show()
         }
@@ -456,6 +490,7 @@ fun SonarScreen(
                 options.clipStartSec,
                 options.clipEndSec
             )
+            overlayOpen = true
         }
     }
 
@@ -529,6 +564,7 @@ fun SonarScreen(
         }
     }
 
+    Box(modifier = Modifier.fillMaxSize().onSizeChanged { rootSize = it }) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -567,18 +603,28 @@ fun SonarScreen(
         }
         Spacer(Modifier.height(4.dp))
 
-        when (tab) {
+        AnimatedContent(
+            targetState = tab,
+            modifier = Modifier.weight(1f),
+            transitionSpec = {
+                (fadeIn(tween(220)) + slideInHorizontally(tween(220)) { it / 14 }) togetherWith
+                    (fadeOut(tween(150)) + slideOutHorizontally(tween(150)) { -it / 14 })
+            },
+            label = "tabContent"
+        ) { currentTab ->
+        when (currentTab) {
             1 -> {
                 BrowserTab(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxSize(),
                     onQueue = { item, mode ->
+                        overlayOrigin = null
                         requestQueue(item, DownloadOptions(mode, "", 0, 0))
                     }
                 )
             }
             2 -> {
                 LibraryTab(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxSize(),
                     history = sortedHistory,
                     sort = historySort,
                     onSortChange = { historySort = it },
@@ -599,7 +645,7 @@ fun SonarScreen(
             }
             3 -> {
                 FavoritesTab(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxSize(),
                     favorites = favorites,
                     playingKey = playingKey,
                     compact = settings.compactList,
@@ -608,6 +654,7 @@ fun SonarScreen(
                 )
             }
             else -> {
+                Column(modifier = Modifier.fillMaxSize()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         value = query,
@@ -617,11 +664,13 @@ fun SonarScreen(
                         singleLine = true
                     )
                     Spacer(Modifier.width(8.dp))
-                    Button(
-                        onClick = { runSearch(query) },
-                        enabled = !searching && query.isNotBlank() && (online || results.isNotEmpty())
-                    ) {
-                        Text(if (searching) "…" else "Search")
+                    PressScale {
+                        Button(
+                            onClick = { runSearch(query) },
+                            enabled = !searching && query.isNotBlank() && (online || results.isNotEmpty())
+                        ) {
+                            Text(if (searching) "…" else "Search")
+                        }
                     }
                 }
 
@@ -713,11 +762,6 @@ fun SonarScreen(
                     )
                 }
 
-                if (searching) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    Spacer(Modifier.height(8.dp))
-                }
-
                 LazyColumn(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(if (settings.compactList) 4.dp else 8.dp),
@@ -733,6 +777,17 @@ fun SonarScreen(
                             )
                         }
                         itemsIndexed(queue, key = { _, e -> "q:" + e.key }) { index, entry ->
+                            Box(
+                                modifier = Modifier.animateItem(
+                                    fadeInSpec = tween(240),
+                                    fadeOutSpec = tween(180),
+                                    placementSpec = spring(
+                                        stiffness = Spring.StiffnessMediumLow,
+                                        dampingRatio = Spring.DampingRatioLowBouncy
+                                    )
+                                )
+                            ) {
+                            StaggeredAppear(index = index) {
                             QueueRow(
                                 entry = entry,
                                 state = QueueRowState(
@@ -781,9 +836,16 @@ fun SonarScreen(
                                     }
                                 )
                             )
+                            }
+                            }
                         }
                     }
-                    if (results.isNotEmpty()) {
+                    if (searching) {
+                        item(key = "search-skeleton") {
+                            SearchSkeleton()
+                        }
+                    }
+                    if (results.isNotEmpty() && !searching) {
                         item(key = "results-title") {
                             Column {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -825,8 +887,9 @@ fun SonarScreen(
                                 }
                             }
                         }
-                        items(shownResults, key = { "r:" + it.url }) { item ->
+                        itemsIndexed(shownResults, key = { _, it -> "r:" + it.url }) { index, item ->
                             val previewActive = previewKey == item.url
+                            StaggeredAppear(index = index) {
                             ResultRow(
                                 item = item,
                                 state = ResultRowState(
@@ -859,7 +922,8 @@ fun SonarScreen(
                                             togglePreview(item)
                                         }
                                     },
-                                    onDownload = {
+                                    onDownload = { origin ->
+                                        overlayOrigin = origin
                                         if (item.kind == "playlist") {
                                             query = item.url
                                             runSearch(item.url)
@@ -871,10 +935,18 @@ fun SonarScreen(
                                     onLyrics = { startLyrics(item) }
                                 )
                             )
+                            }
+                        }
+                    }
+                    if (!searching && shownResults.isEmpty() && query.isNotBlank()) {
+                        item(key = "search-empty") {
+                            EmptySonar(message = message ?: "No results found")
                         }
                     }
                 }
+                }
             }
+        }
         }
 
         val activePreview = previewItem
@@ -883,7 +955,18 @@ fun SonarScreen(
         } else {
             null
         }
-        if (previewKey != null || playingKey != null) {
+        AnimatedVisibility(
+            visible = previewKey != null || playingKey != null,
+            enter = slideInVertically(
+                animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+                initialOffsetY = { it }
+            ) + fadeIn(animationSpec = tween(durationMillis = 220)),
+            exit = slideOutVertically(
+                animationSpec = tween(durationMillis = 220),
+                targetOffsetY = { it }
+            ) + fadeOut(animationSpec = tween(durationMillis = 180)),
+            label = "miniPlayer"
+        ) {
             PlayerBar(
                 state = PlayerBarState(
                     title = activePreview?.title ?: activeQueue?.song?.title ?: nowPlayingTitle,
@@ -923,6 +1006,15 @@ fun SonarScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(vertical = 6.dp)
         )
+    }
+    AnimatedVisibility(
+        visible = overlayOpen,
+        enter = fadeIn(animationSpec = tween(durationMillis = 160)),
+        exit = fadeOut(animationSpec = tween(durationMillis = 220)),
+        label = "downloadOverlay"
+    ) {
+        DownloadOverlay(origin = overlayOrigin, onClose = { overlayOpen = false })
+    }
     }
 
     choiceItem?.let { item ->
@@ -1023,42 +1115,91 @@ private fun shareText(context: Context, text: String) {
 
 @Composable
 private fun TabButton(label: String, selected: Boolean, onClick: () -> Unit) {
-    if (selected) {
-        Button(
-            onClick = onClick,
-            contentPadding = PaddingValues(horizontal = 12.dp),
-            modifier = Modifier.height(34.dp)
+    val accent = MaterialTheme.colorScheme.primary
+    val onAccent = MaterialTheme.colorScheme.onPrimary
+    val bg by animateColorAsState(
+        targetValue = if (selected) accent else Color.Transparent,
+        animationSpec = tween(durationMillis = 200),
+        label = "tabBg"
+    )
+    val fg by animateColorAsState(
+        targetValue = if (selected) onAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = tween(durationMillis = 200),
+        label = "tabFg"
+    )
+    val scale by animateFloatAsState(
+        targetValue = if (selected) 1.05f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "tabScale"
+    )
+    PressScale {
+        Box(
+            modifier = Modifier
+                .padding(horizontal = 2.dp)
+                .height(34.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
+                .clip(RoundedCornerShape(50))
+                .background(bg)
+                .clickable(onClick = onClick)
+                .padding(horizontal = 12.dp),
+            contentAlignment = Alignment.Center
         ) {
-            Text(label)
-        }
-    } else {
-        TextButton(
-            onClick = onClick,
-            contentPadding = PaddingValues(horizontal = 10.dp),
-            modifier = Modifier.height(34.dp)
-        ) {
-            Text(label)
+            Text(label, color = fg)
         }
     }
 }
 
 @Composable
 private fun ChipButton(label: String, selected: Boolean, onClick: () -> Unit) {
-    if (selected) {
-        Button(
-            onClick = onClick,
-            contentPadding = PaddingValues(horizontal = 10.dp),
-            modifier = Modifier.padding(horizontal = 3.dp).height(30.dp)
+    val accent = MaterialTheme.colorScheme.primary
+    val onAccent = MaterialTheme.colorScheme.onPrimary
+    val outline = MaterialTheme.colorScheme.onSurfaceVariant
+    val bg by animateColorAsState(
+        targetValue = if (selected) accent else Color.Transparent,
+        animationSpec = tween(durationMillis = 200),
+        label = "chipBg"
+    )
+    val fg by animateColorAsState(
+        targetValue = if (selected) onAccent else outline,
+        animationSpec = tween(durationMillis = 200),
+        label = "chipFg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) accent else outline.copy(alpha = 0.5f),
+        animationSpec = tween(durationMillis = 200),
+        label = "chipBorder"
+    )
+    val scale by animateFloatAsState(
+        targetValue = if (selected) 1.06f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "chipScale"
+    )
+    PressScale {
+        Box(
+            modifier = Modifier
+                .padding(horizontal = 3.dp)
+                .height(30.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
+                .clip(RoundedCornerShape(50))
+                .background(bg)
+                .border(1.dp, borderColor, RoundedCornerShape(50))
+                .clickable(onClick = onClick)
+                .padding(horizontal = 10.dp),
+            contentAlignment = Alignment.Center
         ) {
-            Text(label, style = MaterialTheme.typography.labelSmall)
-        }
-    } else {
-        OutlinedButton(
-            onClick = onClick,
-            contentPadding = PaddingValues(horizontal = 10.dp),
-            modifier = Modifier.padding(horizontal = 3.dp).height(30.dp)
-        ) {
-            Text(label, style = MaterialTheme.typography.labelSmall)
+            Text(label, style = MaterialTheme.typography.labelSmall, color = fg)
         }
     }
 }
@@ -1481,14 +1622,10 @@ private fun QueueRow(
             if (entry.status == QueueStatus.DOWNLOADING) {
                 Spacer(Modifier.height(4.dp))
                 val p = entry.progress
-                if (p > 0f) {
-                    LinearProgressIndicator(
-                        progress = { p },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                } else {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
+                GlowProgressBar(
+                    progress = if (p > 0f) p else null,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 Spacer(Modifier.height(4.dp))
             } else {
                 Spacer(Modifier.height(4.dp))
@@ -1601,6 +1738,7 @@ private fun ResultRow(
     actions: ResultRowActions
 ) {
     val preview = state.preview
+    var btnCenter by remember { mutableStateOf(Offset.Zero) }
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -1720,13 +1858,19 @@ private fun ResultRow(
                 val blocked = state.queuedStatus == QueueStatus.QUEUED ||
                     state.queuedStatus == QueueStatus.DOWNLOADING ||
                     state.queuedStatus == QueueStatus.PAUSED
-                Button(
-                    onClick = actions.onDownload,
-                    enabled = !blocked,
-                    modifier = Modifier.height(34.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp)
-                ) {
-                    Text(label)
+                PressScale {
+                    Button(
+                        onClick = { actions.onDownload(btnCenter) },
+                        enabled = !blocked,
+                        modifier = Modifier
+                            .height(34.dp)
+                            .onGloballyPositioned { coords ->
+                                btnCenter = coords.boundsInRoot().center
+                            },
+                        contentPadding = PaddingValues(horizontal = 8.dp)
+                    ) {
+                        Text(label)
+                    }
                 }
             }
         }
