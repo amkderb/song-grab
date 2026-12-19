@@ -80,6 +80,7 @@ fun SettingsScreen(
     var showStats by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
     var showWheel by remember { mutableStateOf(false) }
+    var showTesting by remember { mutableStateOf(false) }
     var sources by remember { mutableStateOf(loadEnabledSources(prefs)) }
 
     val picker = rememberLauncherForActivityResult(
@@ -126,6 +127,10 @@ fun SettingsScreen(
     if (showAbout) {
         BackHandler { showAbout = false }
         AboutScreen(onBack = { showAbout = false })
+        return
+    }
+    if (showTesting) {
+        TestingScene(onBack = { showTesting = false })
         return
     }
 
@@ -382,6 +387,13 @@ fun SettingsScreen(
             ) {
                 Text("About")
             }
+        }
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(
+            onClick = { showTesting = true },
+            contentPadding = PaddingValues(horizontal = 12.dp)
+        ) {
+            Text("Testing")
         }
         Spacer(Modifier.height(24.dp))
     }
