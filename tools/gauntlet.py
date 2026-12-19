@@ -1,0 +1,443 @@
+#!/usr/bin/env python3
+"""Sonar Gauntlet.
+
+Runs the installed Sonar app on a running Android emulator: walks the main
+screen, every tab, search, a preview when results come back, Settings, the
+Add-ons screen, Stats, Debug, About and the Testing scene. Screenshots every
+step into gauntlet/ and reports crashes found in logcat. Exits non-zero only
+when the app crashed or died.
+
+Resilient: a tap that finds nothing never stops the run; the script logs it,
+screenshots anyway and moves on.
+"""
+import os
+import re
+import struct
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+
+PKG = "com.ace.songgrab"
+ACTIVITY = PKG + "/.MainActivity"
+ADB = os.environ.get("ADB", "adb")
+OUT = "gauntlet"
+
+W, H, U = 720, 1280, 1.5
+_shot_no = 0
+_log = []
+
+
+class DeviceLost(Exception):
+    pass
+
+
+def log(msg):
+    line = "[gauntlet] " + msg
+    print(line, flush=True)
+    _log.append(line)
+
+
+def adb(*args, timeout=90, binary=False):
+    try:
+        r = subprocess.run([ADB, *args], capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        log("adb timeout: " + " ".join(args[:3]))
+        return b"" if binary else ""
+    err = r.stderr.decode(errors="replace").strip()
+    if r.returncode != 0 and (
+        ("device '" in err and "not found" in err)
+        or "no devices/emulators found" in err
+        or "device offline" in err
+    ):
+        raise DeviceLost(err[:160])
+    if r.returncode != 0 and err:
+        log("adb rc=%d (%s): %s" % (r.returncode, " ".join(args[:2]), err[:140]))
+    return r.stdout if binary else r.stdout.decode(errors="replace")
+
+
+def sh(cmd, timeout=90):
+    return adb("shell", cmd, timeout=timeout)
+
+
+def png_size(path):
+    try:
+        with open(path, "rb") as f:
+            head = f.read(24)
+    except OSError:
+        return 0, 0
+    if len(head) < 24 or head[:8] != b"\x89PNG\r\n\x1a\n":
+        return 0, 0
+    w, h = struct.unpack(">II", head[16:24])
+    return w, h
+
+
+def screenshot(name):
+    global _shot_no
+    _shot_no += 1
+    slug = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") or "shot"
+    path = os.path.join(OUT, "%02d_%s.png" % (_shot_no, slug))
+    for _ in range(2):
+        data = adb("exec-out", "screencap", "-p", timeout=45, binary=True)
+        if len(data) > 1000 and data[:8] == b"\x89PNG\r\n\x1a\n":
+            with open(path, "wb") as f:
+                f.write(data)
+            log("screenshot " + path)
+            return path
+        time.sleep(1.0)
+    log("screenshot FAILED: " + name)
+    return ""
+
+
+def dump_nodes():
+    """Return UI nodes with text/desc and bounds, or None when the dump failed."""
+    for _ in range(2):
+        sh("uiautomator dump /sdcard/gauntlet_ui.xml >/dev/null 2>&1", timeout=25)
+        xml = sh("cat /sdcard/gauntlet_ui.xml", timeout=20)
+        if "<hierarchy" in xml:
+            try:
+                root = ET.fromstring(xml)
+            except ET.ParseError:
+                time.sleep(0.4)
+                continue
+            nodes = []
+            for n in root.iter("node"):
+                txt = (n.attrib.get("text") or "").strip()
+                desc = (n.attrib.get("content-desc") or "").strip()
+                m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", n.attrib.get("bounds", ""))
+                if m and (txt or desc):
+                    x1, y1, x2, y2 = (int(v) for v in m.groups())
+                    nodes.append(
+                        {
+                            "text": txt,
+                            "desc": desc,
+                            "cx": (x1 + x2) // 2,
+                            "cy": (y1 + y2) // 2,
+                            "x1": x1,
+                            "y1": y1,
+                            "x2": x2,
+                            "y2": y2,
+                        }
+                    )
+            return nodes
+        time.sleep(0.4)
+    return None
+
+
+def norm(s):
+    return re.sub(r"\s+", " ", s or "").strip().upper()
+
+
+def find_all(targets, nodes):
+    out = []
+    if not nodes:
+        return out
+    tset = [norm(t) for t in targets]
+    for n in nodes:
+        lab = norm((n["text"] + " " + n["desc"]).strip())
+        if any(t in lab for t in tset):
+            out.append(n)
+    return out
+
+
+def find_node(targets, nodes, which="first"):
+    hits = find_all(targets, nodes)
+    if not hits:
+        return None
+    return hits[-1] if which == "last" else hits[0]
+
+
+def tap_xy(x, y, label=""):
+    log("tap %s at (%d, %d)" % (label, int(x), int(y)))
+    sh("input tap %d %d" % (int(x), int(y)), timeout=30)
+
+
+def tap_text(targets, timeout=8.0, which="first", label=None, required=False):
+    end = time.time() + timeout
+    while time.time() < end:
+        nodes = dump_nodes()
+        n = find_node(targets, nodes, which=which)
+        if n:
+            tap_xy(n["cx"], n["cy"], label or ("text %r" % (n["text"] or n["desc"])))
+            return True
+        time.sleep(0.5)
+    log("not found on screen: %r" % (targets,))
+    if required:
+        raise RuntimeError("required control missing: %r" % (targets,))
+    return False
+
+
+def swipe_up(times=1):
+    for _ in range(times):
+        sh("input swipe 360 1050 360 350 350", timeout=30)
+        time.sleep(0.8)
+
+
+def scroll_to_text(targets, tries=8):
+    for i in range(tries):
+        nodes = dump_nodes()
+        n = find_node(targets, nodes)
+        if n and n["cy"] < H - 80:
+            return n
+        sh("input swipe 360 1050 360 350 350", timeout=30)
+        time.sleep(0.7)
+    nodes = dump_nodes()
+    return find_node(targets, nodes)
+
+
+def dismiss_system_prompt():
+    for _ in range(4):
+        nodes = dump_nodes()
+        n = find_node(["Allow", "Got it", "While using the app", "OK"], nodes)
+        if n:
+            tap_xy(n["cx"], n["cy"], "system prompt '%s'" % n["text"])
+            time.sleep(1.0)
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def launch_app(wait=3.5):
+    sh("am force-stop " + PKG, timeout=30)
+    time.sleep(0.6)
+    sh("am start -n " + ACTIVITY, timeout=60)
+    time.sleep(wait)
+    dismiss_system_prompt()
+    time.sleep(0.6)
+
+
+def log_texts(label):
+    nodes = dump_nodes()
+    if nodes:
+        sample = ", ".join((n["text"] or n["desc"])[:28] for n in nodes[:18])
+        log("%s texts: %s" % (label, sample))
+    else:
+        log("%s: no UI dump" % label)
+    return nodes
+
+
+def app_pid():
+    return sh("pidof " + PKG, timeout=20).strip()
+
+
+def find_crashes(logcat):
+    lines = (logcat or "").splitlines()
+    hits = []
+    for i, line in enumerate(lines):
+        if "FATAL EXCEPTION" in line or "Fatal signal" in line:
+            block = "\n".join(lines[i : i + 45])
+            if PKG in block:
+                hits.append(block)
+    return hits
+
+
+def finish(crashes, alive, reason=""):
+    with open(os.path.join(OUT, "gauntlet_log.txt"), "w") as f:
+        f.write("\n".join(_log) + "\n")
+    if crashes:
+        with open(os.path.join(OUT, "crash.txt"), "w") as f:
+            f.write("\n\n----\n\n".join(crashes))
+        log("CRASH DETECTED in " + PKG)
+        sys.exit(1)
+    if not alive:
+        log("app process is not running at the end" + ((": " + reason) if reason else ""))
+        sys.exit(1)
+    log("GAUNTLET OK")
+    sys.exit(0)
+
+
+def run():
+    global W, H, U
+    log("starting the Sonar Gauntlet")
+    adb("wait-for-device")
+    booted = False
+    for _ in range(150):
+        if "1" in sh("getprop sys.boot_completed"):
+            booted = True
+            break
+        time.sleep(2)
+    if not booted:
+        log("emulator did not finish booting")
+        finish([], False, "no boot")
+
+    sh("wm size 720x1280")
+    sh("wm density 240")
+    sh("settings put global window_animation_scale 0")
+    sh("settings put global transition_animation_scale 0")
+    sh("settings put global animator_duration_scale 0")
+    sh("wm dismiss-keyguard")
+    sh("input keyevent KEYCODE_WAKEUP")
+    sh("pm grant %s android.permission.POST_NOTIFICATIONS" % PKG)
+    sh("pm grant %s android.permission.RECORD_AUDIO" % PKG)
+
+    launch_app(wait=5.0)
+    first = screenshot("main_search")
+    if first:
+        w, h = png_size(first)
+        if w and h:
+            W, H = w, h
+    den = re.findall(r"\d+", sh("wm density"))
+    if den:
+        U = int(den[-1]) / 160.0
+    log("screen %dx%d, density scale %.3f" % (W, H, U))
+    log_texts("main")
+    dismiss_system_prompt()
+    screenshot("main_search_after_prompt")
+
+    # Every top-level tab
+    tap_text(["Browser"], timeout=5)
+    time.sleep(1.8)
+    screenshot("browser_tab")
+    log_texts("browser")
+
+    tap_text(["Library"], timeout=5)
+    time.sleep(1.8)
+    screenshot("library_tab")
+    log_texts("library")
+
+    tap_text(["Favorites"], timeout=5)
+    time.sleep(1.8)
+    screenshot("favorites_tab")
+    log_texts("favorites")
+
+    tap_text(["Search"], timeout=5)
+    time.sleep(1.5)
+    screenshot("search_tab_back")
+
+    # Search: type a query and run it
+    nodes = dump_nodes()
+    field = None
+    if nodes:
+        for n in nodes:
+            if "search audio" in (n["text"] + " " + n["desc"]).lower():
+                field = n
+                break
+        if field is None and nodes:
+            field = nodes[0]
+    if field:
+        tap_xy(field["cx"], field["cy"], "search field")
+        time.sleep(1.2)
+        sh("input text 'quran'")
+        time.sleep(0.8)
+        sh("input keyevent 4")  # hide keyboard
+        time.sleep(0.8)
+        tap_text(["Search"], timeout=5, which="last", label="Search button")
+        time.sleep(2.0)
+        screenshot("search_loading")
+        time.sleep(8.0)
+        screenshot("search_results")
+        nodes = log_texts("results")
+        plays = find_all(["Play"], nodes) if nodes else []
+        if plays and len(plays) > 0:
+            tap_xy(plays[0]["cx"], plays[0]["cy"], "first result Play")
+            time.sleep(5.0)
+            screenshot("preview_playing")
+            nodes = log_texts("preview")
+            if nodes and find_node(["Preview"], nodes):
+                log("mini player is showing")
+            screenshot("preview_after_5s")
+            # full-screen player reached from the mini player title if present
+            nodes = dump_nodes()
+            mini = None
+            for n in nodes or []:
+                if "preview" in (n["text"] + " " + n["desc"]).lower():
+                    mini = n
+                    break
+            if mini:
+                tap_xy(mini["cx"], mini["cy"], "mini player")
+                time.sleep(2.0)
+                screenshot("now_playing_screen")
+                log_texts("now_playing")
+                sh("input keyevent 4")
+                time.sleep(1.0)
+            tap_text(["Stop"], timeout=4, label="Stop preview")
+            time.sleep(1.0)
+        else:
+            log("no Play button on screen after search (network or empty results)")
+            screenshot("search_no_results")
+
+    # Settings
+    tap_text(["Settings"], timeout=6)
+    time.sleep(2.0)
+    screenshot("settings_top")
+    log_texts("settings")
+    swipe_up(1)
+    screenshot("settings_mid")
+    swipe_up(1)
+    screenshot("settings_lower")
+
+    n = scroll_to_text(["Manage sources"], tries=4)
+    if n:
+        tap_xy(n["cx"], n["cy"], "Manage sources")
+        time.sleep(2.0)
+        screenshot("addons")
+        log_texts("addons")
+        tap_text(["Back"], timeout=5)
+        time.sleep(1.5)
+    else:
+        log("Manage sources not found")
+
+    # Back at the top of Settings for the App section
+    for _ in range(3):
+        sh("input swipe 360 400 360 1100 250", timeout=30)
+        time.sleep(0.5)
+    for label, shot in (
+        ("Stats", "stats"),
+        ("Debug", "debug"),
+        ("About", "about"),
+    ):
+        n = scroll_to_text([label], tries=6)
+        if n:
+            tap_xy(n["cx"], n["cy"], label)
+            time.sleep(2.0)
+            screenshot(shot)
+            log_texts(shot)
+            tap_text(["Back"], timeout=5)
+            time.sleep(1.5)
+        else:
+            log(label + " not found in settings")
+
+    n = scroll_to_text(["Testing"], tries=8)
+    if n:
+        tap_xy(n["cx"], n["cy"], "Testing")
+        time.sleep(3.0)
+        screenshot("testing_scene_start")
+        time.sleep(4.0)
+        screenshot("testing_scene_rules")
+        log_texts("testing")
+        tap_text(["Back"], timeout=5)
+        time.sleep(1.5)
+        screenshot("after_testing")
+    else:
+        log("Testing not found in settings")
+
+    # Leave Settings and confirm the app is still alive on the main screen
+    tap_text(["Back"], timeout=5)
+    time.sleep(1.5)
+    screenshot("main_final")
+
+    pid = app_pid()
+    log("app pid at end: " + (pid or "NONE"))
+    finish([], bool(pid), "app not running")
+
+
+def main():
+    try:
+        os.makedirs(OUT, exist_ok=True)
+        run()
+    except DeviceLost as e:
+        log("emulator lost: %s" % e)
+        finish([], False, "device lost")
+    except SystemExit:
+        raise
+    except Exception as e:
+        log("gauntlet script error: %r" % (e,))
+        try:
+            screenshot("error_state")
+        except Exception:
+            pass
+        finish([], bool(app_pid()), "script error")
+
+
+if __name__ == "__main__":
+    main()

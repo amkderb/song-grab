@@ -1,0 +1,110 @@
+name: Gauntlet
+
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: ["Build APK"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: gauntlet
+  cancel-in-progress: true
+
+jobs:
+  gauntlet:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Download the newest APK
+        run: |
+          mkdir -p gauntlet
+          curl -fL --retry 5 --retry-delay 5 -o songgrab.apk https://github.com/amkderb/song-grab/releases/download/latest/songgrab.apk
+          ls -l songgrab.apk
+
+      - name: Boot the virtual phone and run the Gauntlet
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          target: default
+          arch: x86_64
+          profile: pixel_2
+          cores: 4
+          disable-animations: true
+          emulator-boot-timeout: 900
+          emulator-options: -no-snapshot -no-window -no-audio -no-boot-anim -no-metrics -gpu swiftshader_indirect -camera-back none -memory 2048 -feature -Vulkan
+          script: |
+            cd "$GITHUB_WORKSPACE"
+            mkdir -p gauntlet
+            adb wait-for-device
+            adb shell wm size 720x1280
+            adb shell wm density 240
+            adb install -r songgrab.apk
+            (adb logcat -c; adb logcat -v time > gauntlet/logcat.txt 2>&1 &)
+            set +e
+            python3 tools/gauntlet.py
+            RC=$?
+            set -e
+            adb logcat -d -v time > gauntlet/logcat_tail.txt 2>/dev/null || true
+            if grep -q "FATAL EXCEPTION" gauntlet/logcat.txt 2>/dev/null || grep -q "FATAL EXCEPTION" gauntlet/logcat_tail.txt 2>/dev/null; then
+              echo "FATAL EXCEPTION in logcat"
+              RC=1
+            fi
+            if [ ! -s gauntlet/logcat.txt ]; then echo "no logcat captured" > gauntlet/logcat.txt; fi
+            if [ ! -s gauntlet/gauntlet_log.txt ]; then echo "no gauntlet log" > gauntlet/gauntlet_log.txt; fi
+            exit $RC
+
+      - name: Upload the Gauntlet artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gauntlet-screenshots
+          path: gauntlet/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Attach the run to the gauntlet release
+        if: always()
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: gauntlet
+          name: Sonar Gauntlet
+          body: Screenshots and logcat from the virtual-phone Gauntlet run of Sonar.
+          files: |
+            gauntlet/*.png
+            gauntlet/logcat.txt
+            gauntlet/gauntlet_log.txt
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Save the screenshots on the gauntlet-shots branch
+        if: always()
+        continue-on-error: true
+        run: |
+          mkdir -p /tmp/shots
+          cp gauntlet/*.png gauntlet/*.txt /tmp/shots/ 2>/dev/null || true
+          mkdir -p /tmp/shots-repo
+          cd /tmp/shots-repo
+          git init -q
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -q --orphan gauntlet-shots
+          mkdir -p "run-${{ github.run_number }}"
+          cp /tmp/shots/* "run-${{ github.run_number }}/" 2>/dev/null || true
+          git add -A
+          git commit -q -m "Gauntlet run ${{ github.run_number }} screenshots" || true
+          git push -q --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/amkderb/song-grab.git" HEAD:gauntlet-shots
