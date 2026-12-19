@@ -31,9 +31,12 @@ jobs:
           sudo udevadm trigger --name-match=kvm
 
       - name: Download the newest APK
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p gauntlet
-          curl -fL --retry 5 --retry-delay 5 -o songgrab.apk https://github.com/amkderb/song-grab/releases/download/latest/songgrab.apk
+          mkdir -p apk
+          gh release download latest -p "songgrab.apk" -D apk -R "${{ github.repository }}" --clobber
+          cp apk/songgrab.apk songgrab.apk
           ls -l songgrab.apk
 
       - name: Boot the virtual phone and run the Gauntlet
@@ -105,6 +108,8 @@ jobs:
           git checkout -q --orphan gauntlet-shots
           mkdir -p "run-${{ github.run_number }}"
           cp /tmp/shots/* "run-${{ github.run_number }}/" 2>/dev/null || true
-          git add -A
-          git commit -q -m "Gauntlet run ${{ github.run_number }} screenshots" || true
-          git push -q --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/amkderb/song-grab.git" HEAD:gauntlet-shots
+          if ls "run-${{ github.run_number }}"/* >/dev/null 2>&1; then
+            git add -A
+            git commit -q -m "Gauntlet run ${{ github.run_number }} screenshots"
+            git push -q --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/amkderb/song-grab.git" HEAD:gauntlet-shots
+          fi
