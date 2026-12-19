@@ -1,0 +1,23 @@
+name: Fix 2.1b
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rename the clashing setter
+        run: |
+          cd app/src/main/java/com/ace/songgrab
+          sed -i 's/fun setSpeed(speedValue: Float)/fun updateSpeed(speedValue: Float)/' PlayerEngine.kt
+          sed -i 's/PlayerHub\.setSpeed(/PlayerHub.updateSpeed(/g' Preview.kt MainActivity.kt PlayerSheet.kt
+          grep -n 'updateSpeed' PlayerEngine.kt Preview.kt MainActivity.kt PlayerSheet.kt
+          cd "$GITHUB_WORKSPACE"
+          git rm -q .github/workflows/fix-2-1b.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "PlayerHub: rename setSpeed to updateSpeed (Kotlin property setter clash)"
+          git push origin HEAD:main
