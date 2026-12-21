@@ -5,9 +5,19 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import java.util.Locale
 
 @Composable
 fun AddOnsScreen(
@@ -19,6 +29,40 @@ fun AddOnsScreen(
     onJamendoChange: (String) -> Unit,
     onBack: () -> Unit
 ) {
+    val scope = rememberCoroutineScope()
+    var tests by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var testingAll by remember { mutableStateOf(false) }
+
+    fun runOne(option: SourceOption) {
+        if (tests[option.id] == "Testing…") return
+        tests = tests + (option.id to "Testing…")
+        scope.launch {
+            val report = testSource(option)
+            tests = tests + (option.id to testLine(report))
+        }
+    }
+
+    fun runAll() {
+        if (testingAll) return
+        testingAll = true
+        val options = SourceOption.values().filter { it.builtIn || it.id in sources }
+        tests = tests + options.associate { it.id to "Testing…" }
+        scope.launch {
+            try {
+                val results = coroutineScope {
+                    options.map { option ->
+                        async { option.id to testSource(option) }
+                    }.awaitAll()
+                }
+                val updated = tests.toMutableMap()
+                for ((id, report) in results) updated[id] = testLine(report)
+                tests = updated
+            } finally {
+                testingAll = false
+            }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -41,11 +85,27 @@ fun AddOnsScreen(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        Spacer(Modifier.height(10.dp))
+        Button(
+            onClick = { runAll() },
+            enabled = !testingAll,
+            contentPadding = PaddingValues(horizontal = 14.dp)
+        ) {
+            Text(if (testingAll) "Testing sources…" else "Test all sources")
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "Each test runs a small search on that source and shows how many results came back and how long it took",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
         Spacer(Modifier.height(12.dp))
         for (option in SourceOption.values()) {
             SourceRow(
                 option = option,
-                checked = option.builtIn || option.id in sources
+                checked = option.builtIn || option.id in sources,
+                testState = tests[option.id],
+                onTest = { runOne(option) }
             ) { on ->
                 if (!option.builtIn) {
                     val updated = if (on) sources + option.id else sources - option.id
@@ -106,36 +166,66 @@ fun AddOnsScreen(
     }
 }
 
+private fun testLine(report: SourceReport): String {
+    val secs = String.format(Locale.US, "%.1f", report.ms / 1000.0)
+    val err = report.error
+    return if (err == null) {
+        "OK · ${report.count} results · $secs s"
+    } else {
+        "Failed · $err · $secs s"
+    }
+}
+
 @Composable
 private fun SourceRow(
     option: SourceOption,
     checked: Boolean,
+    testState: String?,
+    onTest: () -> Unit,
     onCheckedChange: (Boolean) -> Unit
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
-        Row(
-            modifier = Modifier.padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    if (option.builtIn) "${option.label} · Built in" else "${option.label} · Add-on",
-                    style = MaterialTheme.typography.titleMedium
-                )
-                Text(
-                    option.blurb,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        if (option.builtIn) "${option.label} · Built in" else "${option.label} · Add-on",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        option.blurb,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                if (option.builtIn) {
+                    Switch(checked = true, onCheckedChange = null, enabled = false)
+                } else {
+                    Switch(checked = checked, onCheckedChange = onCheckedChange)
+                }
             }
-            Spacer(Modifier.width(8.dp))
-            if (option.builtIn) {
-                Switch(checked = true, onCheckedChange = null, enabled = false)
-            } else {
-                Switch(checked = checked, onCheckedChange = onCheckedChange)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(
+                    onClick = onTest,
+                    contentPadding = PaddingValues(horizontal = 8.dp)
+                ) {
+                    Text(if (testState == "Testing…") "Testing…" else "Test")
+                }
+                if (testState != null) {
+                    Text(
+                        testState,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (testState.startsWith("Failed")) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
             }
         }
     }

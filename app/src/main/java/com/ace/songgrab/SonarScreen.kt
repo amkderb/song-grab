@@ -240,6 +240,8 @@ fun SonarScreen(
     var results by remember { mutableStateOf<List<SongResult>>(emptyList()) }
     var isCollection by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var sourceReports by remember { mutableStateOf<List<SourceReport>>(emptyList()) }
+    var filterSource by remember { mutableStateOf("all") }
     var searching by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var messageIsError by remember { mutableStateOf(true) }
@@ -264,8 +266,9 @@ fun SonarScreen(
         }
     }
     val folderLabel = folderLabelFor(context, folderUri)
-    val shownResults = remember(results, filterKind, searchMode, query, isCollection) {
-        filterResults(results, filterKind, searchMode, query, isCollection)
+    val shownResults = remember(results, filterKind, searchMode, query, isCollection, filterSource) {
+        val base = filterResults(results, filterKind, searchMode, query, isCollection)
+        if (filterSource == "all") base else base.filter { it.source == filterSource }
     }
     val sortedHistory = remember(history, historySort) {
         when (historySort) {
@@ -524,6 +527,8 @@ fun SonarScreen(
         message = null
         messageIsError = true
         selected = emptySet()
+        sourceReports = emptyList()
+        filterSource = "all"
         val effectiveFilter = forceFilter ?: filterKind
         val enabled = loadEnabledSources(prefs)
         scope.launch {
@@ -536,6 +541,7 @@ fun SonarScreen(
                     }
                 }
                 isCollection = outcome.isCollection
+                sourceReports = outcome.reports
                 results = outcome.items.take(if (outcome.isCollection) 100 else 20)
                 if (results.isEmpty()) {
                     message = outcome.note ?: "No results found"
@@ -558,6 +564,7 @@ fun SonarScreen(
             } catch (e: Exception) {
                 results = emptyList()
                 isCollection = false
+                sourceReports = emptyList()
                 message = "Failed: ${e.message ?: e.javaClass.simpleName}"
                 messageIsError = true
             } finally {
@@ -772,6 +779,13 @@ fun SonarScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+                if (searching) {
+                    Text(
+                        "Searching ${loadEnabledSources(prefs).size} sources…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
 
                 LazyColumn(
                     modifier = Modifier.weight(1f),
@@ -895,6 +909,36 @@ fun SonarScreen(
                                     ) {
                                         Text("Download all (${results.size}) as audio")
                                     }
+                                }
+                                if (sourceReports.isNotEmpty()) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        ChipButton("All sources", filterSource == "all") { filterSource = "all" }
+                                        for (report in sourceReports) {
+                                            val label = if (report.error != null && report.count == 0) {
+                                                "${report.label} !"
+                                            } else {
+                                                "${report.label} ${report.count}"
+                                            }
+                                            ChipButton(label, filterSource == report.label) {
+                                                filterSource = report.label
+                                            }
+                                        }
+                                    }
+                                    val slowest = sourceReports.maxOfOrNull { it.ms } ?: 0L
+                                    val secs = String.format(java.util.Locale.US, "%.1f", slowest / 1000.0)
+                                    val failed = sourceReports.filter { it.error != null }.map { it.label }
+                                    Text(
+                                        "Searched ${sourceReports.size} sources · $secs s" +
+                                            (if (failed.isNotEmpty()) " · failed: ${failed.joinToString(", ")}" else ""),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (failed.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                             }
                         }

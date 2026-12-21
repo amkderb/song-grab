@@ -372,6 +372,10 @@ def run():
         time.sleep(2.0)
         screenshot("addons")
         log_texts("addons")
+        if tap_text(["Test all sources"], timeout=5, label="Test all sources"):
+            time.sleep(14.0)
+            screenshot("addons_test")
+            log_texts("addons_test")
         tap_text(["Back"], timeout=5)
         time.sleep(1.5)
     else:
@@ -459,6 +463,22 @@ def run():
     tap_text(["Back"], timeout=5)
     time.sleep(1.5)
     screenshot("main_final")
+
+    # Share-sheet: send a link into Sonar the way another app's Share does
+    sh(
+        "am start -a android.intent.action.SEND -t text/plain "
+        "--es android.intent.extra.TEXT 'https://vimeo.com/76979871' -n " + ACTIVITY,
+        timeout=30,
+    )
+    time.sleep(2.5)
+    nodes = dump_nodes()
+    shared_ok = False
+    for n in nodes or []:
+        if "76979871" in (n["text"] + " " + n["desc"]):
+            shared_ok = True
+            break
+    log("share-sheet link reached the search field: " + ("yes" if shared_ok else "no"))
+    screenshot("shared_link")
 
     pid = app_pid()
     log("app pid at end: " + (pid or "NONE"))

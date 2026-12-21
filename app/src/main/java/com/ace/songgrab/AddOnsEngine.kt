@@ -395,6 +395,13 @@ fun soundcloudSearch(query: String, limit: Int): List<SongResult> {
 
 private fun soundcloudResolveJson(trackUrl: String): JSONObject {
     val id = soundcloudClientId()
+    if (trackUrl.startsWith("scid:")) {
+        val trackId = trackUrl.removePrefix("scid:").trim()
+        if (trackId.isEmpty() || !trackId.all { it.isDigit() }) throw IOException("Bad SoundCloud track id")
+        return JSONObject(
+            addonGetText("https://api-v2.soundcloud.com/tracks/$trackId?client_id=" + URLEncoder.encode(id, "UTF-8"))
+        )
+    }
     val resolve = "https://api-v2.soundcloud.com/resolve?url=" +
         URLEncoder.encode(trackUrl, "UTF-8") + "&client_id=" + URLEncoder.encode(id, "UTF-8")
     return JSONObject(addonGetText(resolve))
@@ -412,6 +419,35 @@ fun soundcloudLinkResult(trackUrl: String): SongResult {
         kind = "audio",
         source = "SoundCloud"
     )
+}
+
+fun soundcloudSetResults(setUrl: String): List<SongResult> {
+    val playlist = soundcloudResolveJson(setUrl)
+    if (playlist.optString("kind") != "playlist") throw IOException("That SoundCloud link is not a playlist")
+    val arr = playlist.optJSONArray("tracks") ?: return emptyList()
+    val out = ArrayList<SongResult>()
+    for (i in 0 until arr.length()) {
+        val o = arr.optJSONObject(i) ?: continue
+        if (!o.optBoolean("streamable", true)) continue
+        val permalink = o.optString("permalink_url").ifBlank {
+            val tid = o.optLong("id", 0L)
+            if (tid > 0L) "scid:$tid" else ""
+        }
+        if (permalink.isBlank()) continue
+        val user = o.optJSONObject("user")?.optString("username").orEmpty()
+        out.add(
+            SongResult(
+                url = permalink,
+                title = o.optString("title").ifBlank { "Untitled" },
+                uploader = user,
+                duration = o.optLong("duration", 0L) / 1000L,
+                kind = "audio",
+                source = "SoundCloud"
+            )
+        )
+        if (out.size >= 100) break
+    }
+    return out
 }
 
 fun soundcloudDirect(trackUrl: String): DirectMedia {
@@ -782,6 +818,22 @@ fun pixabayDirect(trackUrl: String): DirectMedia {
 
 /* --------------------------------- Vimeo ---------------------------------- */
 
+/** Reads a Vimeo video id and the unlisted hash when the link carries one. */
+internal fun vimeoIdAndHash(videoUrl: String): Pair<String, String>? {
+    val trimmed = videoUrl.trim()
+    val idMatch = Regex("(?:player\\.)?vimeo\\.com/(?:[^?#]*/)?(\\d{4,})").find(trimmed) ?: return null
+    val id = idMatch.groupValues[1]
+    val afterId = trimmed.substring((idMatch.range.last + 1).coerceAtMost(trimmed.length)).substringBefore('?').substringBefore('#')
+    var hash = afterId.trim('/').substringBefore('/')
+    if (!hash.matches(Regex("[0-9a-fA-F]{6,}"))) hash = ""
+    if (hash.isEmpty()) {
+        val q = trimmed.substringAfter('?', "").substringBefore('#')
+        val hParam = Regex("(?:^|&)h=([0-9a-fA-F]{6,})").find(q)?.groupValues?.get(1)
+        if (hParam != null) hash = hParam
+    }
+    return Pair(id, hash)
+}
+
 fun vimeoSearch(query: String, limit: Int): List<SongResult> {
     val html = addonGetTextWith(
         "https://vimeo.com/search?q=" + URLEncoder.encode(query, "UTF-8") + "&type=videos",
@@ -824,14 +876,33 @@ fun vimeoSearch(query: String, limit: Int): List<SongResult> {
             if (out.size >= limit) break
         }
     }
+    if (out.isEmpty()) {
+        val re3 = Regex("vimeo\\.com/(\\d{5,})(?:[/?#\"]|$)")
+        for (m in re3.findAll(html)) {
+            val id = m.groupValues[1]
+            if (!seen.add(id)) continue
+            out.add(
+                SongResult(
+                    url = "https://vimeo.com/$id",
+                    title = "Vimeo video $id",
+                    uploader = "",
+                    duration = 0L,
+                    kind = "video",
+                    source = "Vimeo"
+                )
+            )
+            if (out.size >= limit) break
+        }
+    }
     return out
 }
 
 fun vimeoLinkResult(videoUrl: String): SongResult {
-    val m = Regex("vimeo\\.com/(?:[^/]+/)?(\\d+)").find(videoUrl)
-    val id = if (m != null) m.groupValues[1] else videoUrl.trim().trimEnd('/').substringAfterLast('/')
-    if (id.isBlank() || !id.all { it.isDigit() }) throw IOException("Could not read the Vimeo video id")
-    val canonical = "https://vimeo.com/$id"
+    val parsed = vimeoIdAndHash(videoUrl)
+        ?: throw IOException("Could not read the Vimeo video id from that link")
+    val id = parsed.first
+    val hash = parsed.second
+    val canonical = "https://vimeo.com/$id" + (if (hash.isNotBlank()) "/$hash" else "")
     val oembed = try {
         JSONObject(
             addonGetText(
@@ -853,15 +924,25 @@ fun vimeoLinkResult(videoUrl: String): SongResult {
 }
 
 fun vimeoDirect(videoUrl: String): DirectMedia {
-    val m = Regex("vimeo\\.com/(?:[^/]+/)?(\\d+)").find(videoUrl)
-    val id = if (m != null) m.groupValues[1] else videoUrl.trim().trimEnd('/').substringAfterLast('/')
-    if (id.isBlank() || !id.all { it.isDigit() }) throw IOException("Could not read the Vimeo video id")
-    val cfg = addonGetTextWith(
-        "https://player.vimeo.com/video/$id/config",
-        "application/json, */*",
-        referer = "https://vimeo.com/"
-    )
-    val root = JSONObject(cfg)
+    val parsed = vimeoIdAndHash(videoUrl)
+        ?: throw IOException("Could not read the Vimeo video id from that link")
+    val id = parsed.first
+    val hash = parsed.second
+    val configUrl = "https://player.vimeo.com/video/$id/config" + (if (hash.isNotBlank()) "?h=$hash" else "")
+    val cfg = try {
+        addonGetTextWith(
+            configUrl,
+            "application/json, */*",
+            referer = "https://vimeo.com/"
+        )
+    } catch (e: Exception) {
+        throw IOException("Vimeo refused this video (${e.message ?: "no answer"}). It may be private, removed or have embedding turned off")
+    }
+    val root = try {
+        JSONObject(cfg)
+    } catch (_: Exception) {
+        throw IOException("Vimeo sent a page that isn't a video config (the video may be private or removed)")
+    }
     val files = root.optJSONObject("request")?.optJSONObject("files")
     val progressive = files?.optJSONArray("progressive")
     var bestUrl: String? = null
@@ -944,13 +1025,14 @@ fun jamendoDirect(trackUrl: String): DirectMedia {
 fun addonResolverFor(url: String): String? {
     val lower = url.lowercase()
     return when {
+        lower.startsWith("scid:") -> "soundcloud"
         lower.contains("api.audius.co/v1/tracks/") || lower.contains("audius.co/") -> "audius"
         lower.contains("dailymotion.com/video/") || lower.contains("dai.ly/") -> "dailymotion"
-        lower.contains("vimeo.com/") && Regex("vimeo\\.com/(?:[^/]+/)?\\d+").containsMatchIn(lower) -> "vimeo"
+        vimeoIdAndHash(url) != null -> "vimeo"
         lower.contains("jamendo.com/") && lower.contains("/track/") -> "jamendo"
         lower.contains("freemusicarchive.org/music/") -> "fma"
         lower.contains("pixabay.com/music/") && !lower.contains("/search") -> "pixabay"
-        lower.contains("soundcloud.com/") && !lower.contains("/sets/") -> "soundcloud"
+        lower.contains("soundcloud.com/") -> "soundcloud"
         else -> null
     }
 }

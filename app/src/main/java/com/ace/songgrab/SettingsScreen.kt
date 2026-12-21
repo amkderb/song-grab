@@ -15,6 +15,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,6 +37,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -323,6 +325,53 @@ fun SettingsScreen(
                 onSettingsChange(settings.copy(subfolderMode = "artist"))
             }
         }
+
+        Spacer(Modifier.height(16.dp))
+        Text("File names", style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "How saved files are named. Tokens: {title}, {artist}, {source}, {duration}, {date}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(
+            value = settings.filenameTemplate,
+            onValueChange = { onSettingsChange(settings.copy(filenameTemplate = it)) },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("File name template") },
+            singleLine = true
+        )
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            for ((label, tpl) in listOf(
+                "Title - Artist" to "{title} - {artist}",
+                "Artist - Title" to "{artist} - {title}",
+                "Title" to "{title}",
+                "Title [Source]" to "{title} [{source}]",
+                "Title (date)" to "{title} ({date})"
+            )) {
+                ChoiceButton(label, settings.filenameTemplate == tpl) {
+                    onSettingsChange(settings.copy(filenameTemplate = tpl))
+                }
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "Example: " + applyFilenameTemplate(
+                settings.filenameTemplate,
+                "Surah Al-Fatiha",
+                "Mishary Rashid",
+                "YouTube",
+                222L,
+                1734739200000L
+            ) + ".mp3",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
 
         Spacer(Modifier.height(16.dp))
         Text("Add-ons", style = MaterialTheme.typography.titleMedium)

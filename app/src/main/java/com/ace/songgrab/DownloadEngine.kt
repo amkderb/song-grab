@@ -30,6 +30,35 @@ private data class StreamPick(
     val note: String?
 )
 
+/** Fills the user's file name template ({title}, {artist}, {source}, {duration}, {date}). */
+internal fun applyFilenameTemplate(
+    template: String,
+    title: String,
+    artist: String,
+    source: String,
+    durationSec: Long,
+    dateMs: Long = System.currentTimeMillis()
+): String {
+    val tpl = template.ifBlank { "{title} - {artist}" }
+    val date = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date(dateMs))
+    val filled = tpl
+        .replace("{title}", title.trim())
+        .replace("{artist}", artist.trim())
+        .replace("{source}", source.trim())
+        .replace("{duration}", formatDuration(durationSec))
+        .replace("{date}", date)
+    val clean = filled
+        .replace(Regex("\\s+"), " ")
+        .replace(Regex("(\\s*[-–_]\\s*){2,}"), " - ")
+        .replace(Regex("\\s*\\[\\s*\\]"), "")
+        .replace(Regex("\\s*\\(\\s*\\)"), "")
+        .trim()
+        .trim('-', '_', '.', ' ', '–')
+    return clean.ifBlank {
+        listOf(title.trim(), artist.trim()).filter { it.isNotBlank() }.joinToString(" - ").ifBlank { title.trim() }
+    }
+}
+
 /**
  * Runs one queue entry end to end: resolve the best stream for the chosen mode
  * (audio or video), download the bytes into the cache (resumable), cut a clip
@@ -163,15 +192,17 @@ suspend fun downloadItem(
     }
 
     onUpdate(1f, "Saving…")
-    val base = sanitizeBaseName(
-        entry.customName?.takeIf { it.isNotBlank() }
-            ?: listOf(pick.title, pick.artist)
-                .filter { it.isNotBlank() }
-                .joinToString(" - ")
-                .ifBlank { item.title }
-    )
-    val fileName = "$base.$finalExt"
     val sourceName = item.source.ifBlank { sourceLabelForUrl(item.url) }.ifBlank { "Other" }
+    val template = prefsOf(context).getString("filename_template", "{title} - {artist}") ?: "{title} - {artist}"
+    val autoName = applyFilenameTemplate(
+        template = template,
+        title = pick.title.ifBlank { item.title },
+        artist = pick.artist.ifBlank { item.uploader },
+        source = sourceName,
+        durationSec = item.duration
+    )
+    val base = sanitizeBaseName(entry.customName?.takeIf { it.isNotBlank() } ?: autoName)
+    val fileName = "$base.$finalExt"
     val subfolder = subfolderFor(context, sourceName, pick.artist.ifBlank { item.uploader })
     val saved = saveToDestination(context, folderUri, fileName, finalExt, finalMime, temp, subfolder)
     try {
@@ -528,9 +559,11 @@ suspend fun convertSavedToAudio(context: Context, entry: QueueEntry, folderUri: 
     }
     val title = entry.song.title.ifBlank { "audio" }
     embedTags(out, title, entry.song.uploader, null)
-    val base = sanitizeBaseName(entry.customName?.takeIf { it.isNotBlank() } ?: title)
-    val name = "$base.mp3"
     val sourceName = entry.song.source.ifBlank { sourceLabelForUrl(entry.song.url) }.ifBlank { "Other" }
+    val template = prefsOf(context).getString("filename_template", "{title} - {artist}") ?: "{title} - {artist}"
+    val autoName = applyFilenameTemplate(template, title, entry.song.uploader, sourceName, entry.song.duration)
+    val base = sanitizeBaseName(entry.customName?.takeIf { it.isNotBlank() } ?: autoName)
+    val name = "$base.mp3"
     val sub = subfolderFor(context, sourceName, entry.song.uploader)
     val saved = saveToDestination(context, folderUri, name, "mp3", "audio/mpeg", out, sub)
     try {

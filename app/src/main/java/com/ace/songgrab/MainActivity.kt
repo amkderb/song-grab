@@ -1,6 +1,7 @@
 package com.ace.songgrab
 
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.media.MediaPlayer
@@ -60,7 +61,8 @@ data class AppSettings(
     val autoPlayNext: Boolean = false,
     val subfolderMode: String = "off",
     val peertubeServer: String = "https://framatube.org",
-    val jamendoClientId: String = ""
+    val jamendoClientId: String = "",
+    val filenameTemplate: String = "{title} - {artist}"
 )
 
 data class SongResult(
@@ -139,7 +141,8 @@ class DownloadControl {
 data class SearchOutcome(
     val items: List<SongResult>,
     val note: String?,
-    val isCollection: Boolean = false
+    val isCollection: Boolean = false,
+    val reports: List<SourceReport> = emptyList()
 )
 
 class MainActivity : ComponentActivity() {
@@ -149,7 +152,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         crashText = readCrash(this)
-        widgetQuery = intent?.getStringExtra(EXTRA_WIDGET_QUERY)
+        widgetQuery = launchQueryFrom(intent)
         setContent {
             val crash = crashText
             if (crash != null) {
@@ -170,18 +173,41 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onNewIntent(intent: android.content.Intent) {
+    override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        val q = launchQueryFrom(intent)
+        if (q != null) widgetQuery = q
+    }
+
+    /** A widget query, a link shared into Sonar from another app's share sheet. */
+    private fun launchQueryFrom(intent: Intent?): String? {
+        if (intent == null) return null
         if (intent.action == ACTION_WIDGET_SEARCH || intent.hasExtra(EXTRA_WIDGET_QUERY)) {
-            widgetQuery = intent.getStringExtra(EXTRA_WIDGET_QUERY) ?: ""
+            return intent.getStringExtra(EXTRA_WIDGET_QUERY) ?: ""
         }
+        if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("text/") == true) {
+            val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return null
+            return extractSharedQuery(text)
+        }
+        return null
     }
 
     companion object {
         const val EXTRA_WIDGET_QUERY = "widget_query"
         const val ACTION_WIDGET_SEARCH = "com.ace.songgrab.action.WIDGET_SEARCH"
     }
+}
+
+/** Turns text shared from another app into a link (when it holds one) or a search. */
+fun extractSharedQuery(raw: String): String {
+    val text = raw.trim()
+    if (text.isEmpty()) return text
+    val url = Regex("https?://[^\\s<>\"']+").find(text)?.value
+    if (url != null) return url.trimEnd('.', ',', ')', ']', ';', '!')
+    val token = text.split(Regex("\\s+")).firstOrNull { it.contains('.') || it.startsWith("www.") }
+    if (token != null) return token.trim().trimEnd('.', ',', ')', ']', ';', '!')
+    return text.replace(Regex("\\s+"), " ").take(120)
 }
 
 @Composable
@@ -346,7 +372,8 @@ fun loadSettings(prefs: SharedPreferences): AppSettings {
         autoPlayNext = prefs.getBoolean("auto_play_next", false),
         subfolderMode = prefs.getString("subfolder_mode", "off") ?: "off",
         peertubeServer = prefs.getString("peertube_server", "https://framatube.org") ?: "https://framatube.org",
-        jamendoClientId = prefs.getString("jamendo_client_id", "") ?: ""
+        jamendoClientId = prefs.getString("jamendo_client_id", "") ?: "",
+        filenameTemplate = prefs.getString("filename_template", "{title} - {artist}") ?: "{title} - {artist}"
     )
 }
 
@@ -363,6 +390,7 @@ fun saveSettings(prefs: SharedPreferences, settings: AppSettings) {
         .putString("subfolder_mode", settings.subfolderMode)
         .putString("peertube_server", settings.peertubeServer)
         .putString("jamendo_client_id", settings.jamendoClientId)
+        .putString("filename_template", settings.filenameTemplate)
         .apply()
 }
 

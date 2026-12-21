@@ -833,12 +833,25 @@ object PlayerHub {
 }
 
 private fun playerErrorText(error: PlaybackException): String {
-    val code = PlaybackException.getErrorCodeName(error.errorCode)
-    val cause = error.cause
-    if (cause != null && cause !== error) {
-        val cm = cause.message
-        if (!cm.isNullOrBlank()) return "$code ($cm)"
+    val name = PlaybackException.getErrorCodeName(error.errorCode)
+    val detail = error.cause?.takeIf { it !== error }?.message?.takeIf { it.isNotBlank() }
+    val friendly = when (name) {
+        "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED",
+        "ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT" -> "No internet connection for this stream"
+        "ERROR_CODE_IO_BAD_HTTP_STATUS" -> "The server refused this stream (expired link or blocked)"
+        "ERROR_CODE_IO_FILE_NOT_FOUND" -> "The stream link was not found (it may have expired)"
+        "ERROR_CODE_IO_NO_PERMISSION" -> "Android blocked this stream"
+        "ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED" -> "This link is not HTTPS, so Android blocked it"
+        "ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE" -> "The server sent something that isn't audio"
+        "ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE" -> "The stream ended early"
+        "ERROR_CODE_TIMEOUT" -> "The stream timed out"
+        "ERROR_CODE_DECODING_FAILED",
+        "ERROR_CODE_DECODING_FORMAT_UNSUPPORTED",
+        "ERROR_CODE_DECODER_INIT_FAILED" -> "This audio can't be decoded on this phone"
+        "ERROR_CODE_PARSING_CONTAINER_MALFORMED",
+        "ERROR_CODE_PARSING_MANIFEST_MALFORMED",
+        "ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED" -> "The stream data was unreadable"
+        else -> "Could not play this stream"
     }
-    val msg = error.message
-    return if (!msg.isNullOrBlank()) "$code: $msg" else code
+    return if (detail != null) "$friendly ($detail)" else friendly
 }

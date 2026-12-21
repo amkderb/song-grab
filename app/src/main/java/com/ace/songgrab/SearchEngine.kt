@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import org.schabi.newpipe.extractor.Info
@@ -44,6 +45,15 @@ enum class SourceOption(
     PIXABAY("pixabay", "Pixabay Music", "Royalty-free music tracks from Pixabay", -1, false),
     VIMEO("vimeo", "Vimeo", "Videos on Vimeo", -1, false)
 }
+
+/** One source's result for a search: how many items it gave back, its error and how long it took. */
+data class SourceReport(
+    val id: String,
+    val label: String,
+    val count: Int,
+    val error: String?,
+    val ms: Long
+)
 
 private const val SOURCES_PREF = "enabled_sources"
 private const val SOURCES_MIGRATED_PREF = "sources_2_2_on"
@@ -150,7 +160,8 @@ private fun toSong(item: StreamInfoItem, option: SourceOption): SongResult {
 private data class OneSource(
     val option: SourceOption,
     val items: List<SongResult>,
-    val error: String?
+    val error: String?,
+    val ms: Long = 0L
 )
 
 private fun searchOne(option: SourceOption, query: String, limit: Int): OneSource {
@@ -234,8 +245,11 @@ private suspend fun searchSources(
     val options = if (chosen.isEmpty()) listOf(SourceOption.YOUTUBE) else chosen
     options.map { option ->
         async(Dispatchers.IO) {
+            val started = System.currentTimeMillis()
             val res = withTimeoutOrNull(10000L) { searchOne(option, query, perSource) }
-            res ?: OneSource(option, emptyList(), "Timed out")
+            val elapsed = System.currentTimeMillis() - started
+            if (res == null) OneSource(option, emptyList(), "Timed out after 10 seconds", elapsed)
+            else res.copy(ms = elapsed)
         }
     }.awaitAll()
 }
@@ -302,10 +316,33 @@ internal fun looksLikeLink(text: String): Boolean {
         "archive.org/", "www.archive.org/", "jamendo.com/", "www.jamendo.com/",
         "audius.co/", "www.audius.co/", "dailymotion.com/", "www.dailymotion.com/", "dai.ly/",
         "ccmixter.org/", "www.ccmixter.org/", "freemusicarchive.org/", "www.freemusicarchive.org/",
-        "pixabay.com/music/", "www.pixabay.com/music/", "vimeo.com/", "www.vimeo.com/"
+        "pixabay.com/music/", "www.pixabay.com/music/", "vimeo.com/", "www.vimeo.com/",
+        "player.vimeo.com/", "snd.sc/", "vm.tiktok.com/"
     )
     return hosts.any { t.startsWith(it) }
 }
+
+private fun hostOf(url: String): String {
+    return try {
+        java.net.URI(url).host?.lowercase().orEmpty()
+    } catch (_: Exception) {
+        url.lowercase().substringAfter("://").substringBefore("/").substringBefore("?").substringBefore(":")
+    }
+}
+
+private fun hostIs(url: String, vararg domains: String): Boolean {
+    val host = hostOf(url)
+    return domains.any { host == it || host.endsWith(".$it") }
+}
+
+internal fun isSoundCloudUrl(url: String): Boolean = hostIs(url, "soundcloud.com") || url.lowercase().startsWith("on.soundcloud.com/")
+
+internal fun isAudiusUrl(url: String): Boolean =
+    hostIs(url, "audius.co") || url.lowercase().contains("api.audius.co/v1/tracks/")
+
+internal fun isDailymotionUrl(url: String): Boolean = hostIs(url, "dailymotion.com", "dai.ly")
+
+internal fun isVimeoUrl(url: String): Boolean = hostIs(url, "vimeo.com") && vimeoIdAndHash(url) != null
 
 private fun linkResults(text: String): SearchOutcome {
     val url = if (text.startsWith("http://", true) || text.startsWith("https://", true)) {
@@ -355,28 +392,41 @@ private fun linkResults(text: String): SearchOutcome {
             "Jamendo albums are not open as a list yet. Paste a single track link or search the track name."
         )
     }
-    if (url.contains("soundcloud.com/") && !url.contains("/sets/")) {
-        try {
-            return SearchOutcome(listOf(soundcloudLinkResult(url)), null)
-        } catch (_: Exception) {
+    if (isSoundCloudUrl(url)) {
+        if (url.contains("/sets/") || url.contains("/playlists/")) {
+            return try {
+                val tracks = soundcloudSetResults(url)
+                if (tracks.isEmpty()) SearchOutcome(emptyList(), "That SoundCloud playlist has no playable tracks")
+                else SearchOutcome(tracks, "SoundCloud playlist · ${tracks.size} tracks", isCollection = true)
+            } catch (e: Exception) {
+                throw IOException("SoundCloud: ${describeError(e)}")
+            }
+        }
+        return try {
+            SearchOutcome(listOf(soundcloudLinkResult(url)), null)
+        } catch (e: Exception) {
+            throw IOException("SoundCloud: ${describeError(e)}")
         }
     }
-    if (url.contains("audius.co/") && !url.contains("api.audius.co")) {
-        try {
-            return SearchOutcome(listOf(audiusLinkResult(url)), null)
-        } catch (_: Exception) {
+    if (isAudiusUrl(url)) {
+        return try {
+            SearchOutcome(listOf(audiusLinkResult(url)), null)
+        } catch (e: Exception) {
+            throw IOException("Audius: ${describeError(e)}")
         }
     }
-    if (url.contains("dailymotion.com/video/") || url.contains("dai.ly/")) {
-        try {
-            return SearchOutcome(listOf(dailymotionLinkResult(url)), null)
-        } catch (_: Exception) {
+    if (isDailymotionUrl(url)) {
+        return try {
+            SearchOutcome(listOf(dailymotionLinkResult(url)), null)
+        } catch (e: Exception) {
+            throw IOException("Dailymotion: ${describeError(e)}")
         }
     }
-    if (url.contains("vimeo.com/") && Regex("vimeo\\.com/(?:[^/]+/)?\\d+").containsMatchIn(url)) {
-        try {
-            return SearchOutcome(listOf(vimeoLinkResult(url)), null)
-        } catch (_: Exception) {
+    if (isVimeoUrl(url)) {
+        return try {
+            SearchOutcome(listOf(vimeoLinkResult(url)), null)
+        } catch (e: Exception) {
+            throw IOException("Vimeo: ${describeError(e)}")
         }
     }
     if (url.contains("freemusicarchive.org/music/")) {
@@ -420,7 +470,9 @@ private fun linkResults(text: String): SearchOutcome {
     val service = try {
         NewPipe.getServiceByUrl(url)
     } catch (e: Exception) {
-        throw IOException("Unsupported link. Paste a YouTube, SoundCloud, Bandcamp, MediaCCC or archive.org link")
+        throw IOException(
+            "Unsupported link. Paste or share a YouTube, SoundCloud, Bandcamp, MediaCCC, archive.org, Jamendo, Audius, Dailymotion, Vimeo, Free Music Archive, Pixabay or PeerTube link"
+        )
     }
     val option = optionForServiceId(service.serviceId)
     val linkType = try {
@@ -515,6 +567,9 @@ suspend fun searchAll(text: String, enabled: Set<String>): SearchOutcome {
 
     val perSourceResults = searchSources(query, enabled, 20)
     val merged = mergeInterleaved(perSourceResults, 20)
+    val reports = perSourceResults.map { r ->
+        SourceReport(r.option.id, r.option.label, r.items.size, if (r.items.isEmpty()) r.error else null, r.ms)
+    }
     val failures = perSourceResults.mapNotNull { r ->
         if (r.error != null) {
             if (perSourceResults.size == 1) r.error else "${r.option.label}: ${r.error}"
@@ -528,7 +583,20 @@ suspend fun searchAll(text: String, enabled: Set<String>): SearchOutcome {
         failures.isNotEmpty() -> "Some sources failed: ${failures.joinToString(" · ")}"
         else -> null
     }
-    return SearchOutcome(merged, note)
+    return SearchOutcome(merged, note, reports = reports)
+}
+
+/** Runs a tiny search against one source to check it is reachable right now. */
+suspend fun testSource(option: SourceOption): SourceReport {
+    ensureNewPipe()
+    val started = System.currentTimeMillis()
+    val res = withContext(Dispatchers.IO) {
+        withTimeoutOrNull(12000L) { searchOne(option, "music", 3) }
+    }
+    val elapsed = System.currentTimeMillis() - started
+    if (res == null) return SourceReport(option.id, option.label, 0, "Timed out after 12 seconds", elapsed)
+    val err = if (res.items.isEmpty()) (res.error ?: "No results for the test query") else null
+    return SourceReport(option.id, option.label, res.items.size, err, elapsed)
 }
 
 /**
@@ -544,6 +612,7 @@ suspend fun searchPlaylists(text: String, enabled: Set<String>): SearchOutcome =
     val options = if (chosen.isEmpty()) listOf(SourceOption.YOUTUBE) else chosen
     val parts = options.map { option ->
         async(Dispatchers.IO) {
+            val started = System.currentTimeMillis()
             try {
                 val service = serviceFor(option)
                 val extractor = service.getSearchExtractor(query, listOf("playlists"), "")
@@ -562,13 +631,16 @@ suspend fun searchPlaylists(text: String, enabled: Set<String>): SearchOutcome =
                         source = option.label
                     )
                 }
-                OneSource(option, mapped, if (mapped.isEmpty()) err else null)
+                OneSource(option, mapped, if (mapped.isEmpty()) err else null, System.currentTimeMillis() - started)
             } catch (e: Exception) {
-                OneSource(option, emptyList(), describeError(e))
+                OneSource(option, emptyList(), describeError(e), System.currentTimeMillis() - started)
             }
         }
     }.awaitAll()
     val merged = mergeInterleaved(parts, 20)
+    val reports = parts.map { r ->
+        SourceReport(r.option.id, r.option.label, r.items.size, if (r.items.isEmpty()) r.error else null, r.ms)
+    }
     val failures = parts.mapNotNull { r ->
         if (r.error != null) {
             if (parts.size == 1) r.error else "${r.option.label}: ${r.error}"
@@ -580,5 +652,5 @@ suspend fun searchPlaylists(text: String, enabled: Set<String>): SearchOutcome =
         failures.isNotEmpty() -> "Some sources failed: ${failures.joinToString(" · ")}"
         else -> null
     }
-    SearchOutcome(merged, note)
+    SearchOutcome(merged, note, reports = reports)
 }
