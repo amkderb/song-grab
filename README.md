@@ -7,7 +7,9 @@ Personal use only. Spotify links only read the track name and find it elsewhere;
 ## Features
 
 - Search with recent-search suggestions, paste-link button, filter chips (Songs, Videos, Playlists, Long mixes) and an Artist-only filter
-- Sources: YouTube (built in), SoundCloud, MediaCCC, Bandcamp, plus add-ons PeerTube (your own server address), Internet Archive and Jamendo (needs a free client id from developer.jamendo.com)
+- Sources: YouTube (built in, NewPipe), SoundCloud (public api search and stream), MediaCCC, Bandcamp, plus add-ons PeerTube (your own server address), Internet Archive, Jamendo (public search page, client id optional), Audius, Dailymotion, ccMixter, Free Music Archive, Pixabay Music and Vimeo
+- 2.2 adds six more legal sources (Audius, Dailymotion, ccMixter, Free Music Archive, Pixabay Music, Vimeo), rewrites SoundCloud on its public api so tracks resolve without NewPipe, lets Jamendo work without a client id via its public search page, and auto-enables the new sources once on upgrade
+- Links from all added sources work when pasted (SoundCloud tracks, Audius, Dailymotion, Vimeo, Free Music Archive, Pixabay, Jamendo tracks)
 - Streaming preview with progress, live level meter (needs mic permission), speed 0.5x-2x, 4 EQ presets, volume boost, mono switch, sleep timer, auto-play-next, lyrics lookup (lyrics.ovh)
 - Audio downloads as 128 kbps mp3 with title/artist/cover tags, video as muxed mp4 up to 720p, HLS support, resume after pause/restart
 - Rename before saving, clip start/end (trim), batch rename of queued items, duplicate warning, one-tap video-to-mp3 after saving
@@ -20,6 +22,7 @@ Personal use only. Spotify links only read the track name and find it elsewhere;
 ## Not included
 
 - Song ID from the mic (Shazam-style): every audio-fingerprint API needs an account key, so it is skipped rather than faked.
+- Spotify audio: DRM-protected, never downloaded; a Spotify link only reads the track name and searches elsewhere.
 - SoundCloud playlists work by pasting a set link (Download all), not as a separate add-on.
 
 ## Build

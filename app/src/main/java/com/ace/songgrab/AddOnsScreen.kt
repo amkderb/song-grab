@@ -74,11 +74,11 @@ fun AddOnsScreen(
                     value = jamendoClientId,
                     onValueChange = onJamendoChange,
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Jamendo client id") },
+                    label = { Text("Jamendo client id (optional)") },
                     singleLine = true
                 )
                 Text(
-                    "Jamendo needs a free developer client id from developer.jamendo.com (app name: Sonar). Paste it here to turn the source on.",
+                    "Optional: paste a free developer client id from developer.jamendo.com (app name: Sonar) to use Jamendo's API. Without one, Sonar reads Jamendo's public search page.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -98,7 +98,7 @@ fun AddOnsScreen(
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            "Internet Archive: searches archive.org audio items. Jamendo: Creative Commons music, needs the client id above. PeerTube: videos and audio from the server above.",
+            "Internet Archive: archive.org audio items. Jamendo, ccMixter and Free Music Archive: Creative Commons music. Audius: artist-uploaded tracks. Pixabay: royalty-free music. Dailymotion and Vimeo: video pages. PeerTube: videos and audio from the server above. SoundCloud uses its public api without a login.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

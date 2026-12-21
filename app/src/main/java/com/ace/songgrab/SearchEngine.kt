@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import org.schabi.newpipe.extractor.Info
 import org.schabi.newpipe.extractor.NewPipe
@@ -35,26 +36,40 @@ enum class SourceOption(
     BANDCAMP("bandcamp", "Bandcamp", "Independent music and albums", 4, false),
     PEERTUBE("peertube", "PeerTube", "Videos and audio from the PeerTube server you pick", -1, false),
     ARCHIVE("archive", "Internet Archive", "Public domain and archive.org audio", -1, false),
-    JAMENDO("jamendo", "Jamendo", "Creative Commons music (needs a free client id)", -1, false)
+    JAMENDO("jamendo", "Jamendo", "Creative Commons music (public search, client id optional)", -1, false),
+    AUDIUS("audius", "Audius", "Artist-uploaded music on the Audius network", -1, false),
+    DAILYMOTION("dailymotion", "Dailymotion", "Videos and music uploads on Dailymotion", -1, false),
+    CCMIXTER("ccmixter", "ccMixter", "Creative Commons remixes and instrumentals", -1, false),
+    FMA("fma", "Free Music Archive", "Curated Creative Commons music tracks", -1, false),
+    PIXABAY("pixabay", "Pixabay Music", "Royalty-free music tracks from Pixabay", -1, false),
+    VIMEO("vimeo", "Vimeo", "Videos on Vimeo", -1, false)
 }
 
 private const val SOURCES_PREF = "enabled_sources"
+private const val SOURCES_MIGRATED_PREF = "sources_2_2_on"
+private val SOURCES_ADDED_2_2 = setOf("audius", "dailymotion", "ccmixter", "fma", "pixabay", "vimeo")
 
 fun loadEnabledSources(prefs: SharedPreferences): Set<String> {
-    val raw = prefs.getString(SOURCES_PREF, null)
     val known = SourceOption.values().map { it.id }.toSet()
-    val ids = raw.orEmpty()
+    val raw = prefs.getString(SOURCES_PREF, null)
+    if (raw == null) return known
+    val ids = raw
         .split(",")
         .map { it.trim() }
         .filter { it.isNotEmpty() && it in known }
         .toSet()
-    return ids + SourceOption.YOUTUBE.id
+    val migrated = prefs.getBoolean(SOURCES_MIGRATED_PREF, false)
+    val base = if (migrated) ids else ids + SOURCES_ADDED_2_2.filter { it in known }
+    return base + SourceOption.YOUTUBE.id
 }
 
 fun saveEnabledSources(prefs: SharedPreferences, ids: Set<String>) {
     val known = SourceOption.values().map { it.id }.toSet()
     val clean = ids.filter { it in known }.toSet() + SourceOption.YOUTUBE.id
-    prefs.edit().putString(SOURCES_PREF, clean.joinToString(",")).apply()
+    prefs.edit()
+        .putString(SOURCES_PREF, clean.joinToString(","))
+        .putBoolean(SOURCES_MIGRATED_PREF, true)
+        .apply()
 }
 
 fun sourceSummary(sources: Set<String>): String {
@@ -71,6 +86,12 @@ fun sourceLabelForUrl(url: String): String {
         lower.contains("bandcamp.com") -> "Bandcamp"
         lower.contains("archive.org") -> "Internet Archive"
         lower.contains("jamendo.com") -> "Jamendo"
+        lower.contains("audius.co") -> "Audius"
+        lower.contains("dailymotion.com") || lower.contains("dai.ly") -> "Dailymotion"
+        lower.contains("ccmixter.org") -> "ccMixter"
+        lower.contains("freemusicarchive.org") -> "Free Music Archive"
+        lower.contains("pixabay.com") -> "Pixabay Music"
+        lower.contains("vimeo.com") -> "Vimeo"
         else -> ""
     }
 }
@@ -144,8 +165,44 @@ private fun searchOne(option: SourceOption, query: String, limit: Int): OneSourc
                 return if (items.isEmpty()) OneSource(option, emptyList(), "No Internet Archive results") else OneSource(option, items, null)
             }
             SourceOption.JAMENDO -> {
-                val items = jamendoSearch(query, AddOnConfig.jamendoClientId, limit)
+                val items = if (hasJamendoClientId()) {
+                    jamendoSearch(query, AddOnConfig.jamendoClientId, limit)
+                } else {
+                    jamendoPublicSearch(query, limit)
+                }
                 return if (items.isEmpty()) OneSource(option, emptyList(), "No Jamendo results") else OneSource(option, items, null)
+            }
+            SourceOption.SOUNDCLOUD -> {
+                val custom = try {
+                    soundcloudSearch(query, limit)
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                if (custom.isNotEmpty()) return OneSource(option, custom, null)
+            }
+            SourceOption.AUDIUS -> {
+                val items = audiusSearch(query, limit)
+                return if (items.isEmpty()) OneSource(option, emptyList(), "No Audius results") else OneSource(option, items, null)
+            }
+            SourceOption.DAILYMOTION -> {
+                val items = dailymotionSearch(query, limit)
+                return if (items.isEmpty()) OneSource(option, emptyList(), "No Dailymotion results") else OneSource(option, items, null)
+            }
+            SourceOption.CCMIXTER -> {
+                val items = ccmixterSearch(query, limit)
+                return if (items.isEmpty()) OneSource(option, emptyList(), "No ccMixter results") else OneSource(option, items, null)
+            }
+            SourceOption.FMA -> {
+                val items = fmaSearch(query, limit)
+                return if (items.isEmpty()) OneSource(option, emptyList(), "No Free Music Archive results") else OneSource(option, items, null)
+            }
+            SourceOption.PIXABAY -> {
+                val items = pixabaySearch(query, limit)
+                return if (items.isEmpty()) OneSource(option, emptyList(), "No Pixabay results") else OneSource(option, items, null)
+            }
+            SourceOption.VIMEO -> {
+                val items = vimeoSearch(query, limit)
+                return if (items.isEmpty()) OneSource(option, emptyList(), "No Vimeo results") else OneSource(option, items, null)
             }
             else -> {}
         }
@@ -176,7 +233,10 @@ private suspend fun searchSources(
     val chosen = SourceOption.values().filter { it.id in enabled }
     val options = if (chosen.isEmpty()) listOf(SourceOption.YOUTUBE) else chosen
     options.map { option ->
-        async(Dispatchers.IO) { searchOne(option, query, perSource) }
+        async(Dispatchers.IO) {
+            val res = withTimeoutOrNull(10000L) { searchOne(option, query, perSource) }
+            res ?: OneSource(option, emptyList(), "Timed out")
+        }
     }.awaitAll()
 }
 
@@ -239,7 +299,10 @@ internal fun looksLikeLink(text: String): Boolean {
         "youtube.com/", "www.youtube.com/", "m.youtube.com/", "music.youtube.com/", "youtu.be/",
         "soundcloud.com/", "www.soundcloud.com/", "m.soundcloud.com/", "on.soundcloud.com/",
         "bandcamp.com/", "www.bandcamp.com/", "media.ccc.de/",
-        "archive.org/", "www.archive.org/", "jamendo.com/", "www.jamendo.com/"
+        "archive.org/", "www.archive.org/", "jamendo.com/", "www.jamendo.com/",
+        "audius.co/", "www.audius.co/", "dailymotion.com/", "www.dailymotion.com/", "dai.ly/",
+        "ccmixter.org/", "www.ccmixter.org/", "freemusicarchive.org/", "www.freemusicarchive.org/",
+        "pixabay.com/music/", "www.pixabay.com/music/", "vimeo.com/", "www.vimeo.com/"
     )
     return hosts.any { t.startsWith(it) }
 }
@@ -266,10 +329,92 @@ private fun linkResults(text: String): SearchOutcome {
             "Internet Archive item: $id"
         )
     }
-    if (url.contains("jamendo.com/") && (url.contains("/track/") || url.contains("/album/"))) {
+    if (url.contains("jamendo.com/") && url.contains("/track/")) {
+        val rest = url.substringAfter("/track/").trim('/')
+        val slug = rest.substringAfter("/", "")
+        val title = slug.split('-', '_').filter { it.isNotBlank() }.joinToString(" ") { w ->
+            w.substring(0, 1).uppercase() + w.substring(1)
+        }
+        return SearchOutcome(
+            listOf(
+                SongResult(
+                    url = url,
+                    title = title.ifBlank { "Jamendo track" },
+                    uploader = "",
+                    duration = 0L,
+                    kind = "audio",
+                    source = "Jamendo"
+                )
+            ),
+            null
+        )
+    }
+    if (url.contains("jamendo.com/") && url.contains("/album/")) {
         return SearchOutcome(
             emptyList(),
-            "Jamendo links work through the Jamendo search add-on, not as direct links. Turn Jamendo on in Add-ons and search the track name."
+            "Jamendo albums are not open as a list yet. Paste a single track link or search the track name."
+        )
+    }
+    if (url.contains("soundcloud.com/") && !url.contains("/sets/")) {
+        try {
+            return SearchOutcome(listOf(soundcloudLinkResult(url)), null)
+        } catch (_: Exception) {
+        }
+    }
+    if (url.contains("audius.co/") && !url.contains("api.audius.co")) {
+        try {
+            return SearchOutcome(listOf(audiusLinkResult(url)), null)
+        } catch (_: Exception) {
+        }
+    }
+    if (url.contains("dailymotion.com/video/") || url.contains("dai.ly/")) {
+        try {
+            return SearchOutcome(listOf(dailymotionLinkResult(url)), null)
+        } catch (_: Exception) {
+        }
+    }
+    if (url.contains("vimeo.com/") && Regex("vimeo\\.com/(?:[^/]+/)?\\d+").containsMatchIn(url)) {
+        try {
+            return SearchOutcome(listOf(vimeoLinkResult(url)), null)
+        } catch (_: Exception) {
+        }
+    }
+    if (url.contains("freemusicarchive.org/music/")) {
+        val parts = url.substringAfter("freemusicarchive.org/music/").trim('/').split("/")
+        val titleRaw = parts.getOrNull(2)?.let { s ->
+            s.replace('-', ' ').replace('_', ' ').trim()
+        }.orEmpty()
+        val title = if (titleRaw.isNotBlank()) titleRaw else "Free Music Archive track"
+        val artist = parts.getOrNull(0)?.replace('-', ' ')?.trim().orEmpty()
+        return SearchOutcome(
+            listOf(
+                SongResult(
+                    url = url,
+                    title = title,
+                    uploader = artist,
+                    duration = 0L,
+                    kind = "audio",
+                    source = "Free Music Archive"
+                )
+            ),
+            null
+        )
+    }
+    if (url.contains("pixabay.com/music/") && !url.contains("/search")) {
+        val slug = url.substringAfter("pixabay.com/music/").trim('/').substringBefore("/")
+        val base = slug.substringBeforeLast('-').replace('-', ' ').trim()
+        return SearchOutcome(
+            listOf(
+                SongResult(
+                    url = url,
+                    title = base.ifBlank { "Pixabay track" },
+                    uploader = "",
+                    duration = 0L,
+                    kind = "audio",
+                    source = "Pixabay Music"
+                )
+            ),
+            null
         )
     }
     val service = try {

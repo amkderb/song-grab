@@ -101,7 +101,7 @@ class PreviewPlayer(private val context: Context) {
 
 fun resolveAudioStreamUrl(item: SongResult): String {
     if (item.direct) return item.url
-    if (item.kind == "peertube" || item.kind == "archive") return resolveDirectOrAddon(item)
+    resolveAddonMedia(item)?.let { return it.url }
     ensureNewPipe()
     val service = NewPipe.getServiceByUrl(item.url)
     val info = StreamInfo.getInfo(service, item.url)

@@ -65,9 +65,9 @@ suspend fun downloadItem(
     var finalExt: String
     var finalMime: String
 
-    if (item.direct && looksLikeHls(item.url, item.ext)) {
+    if (looksLikeHls(pick.url, pick.suffix)) {
         onUpdate(0f, "Preparing HLS…")
-        val out = downloadHls(context, item.url, control) { pct ->
+        val out = downloadHls(context, pick.url, control) { pct ->
             onUpdate(pct, "Downloading HLS…")
         }
         temp = out.file
@@ -137,7 +137,7 @@ suspend fun downloadItem(
     }
 
     if (entry.mode == DownloadMode.VIDEO && clipValid) {
-        if (item.direct && looksLikeHls(item.url, item.ext)) {
+        if (looksLikeHls(pick.url, pick.suffix)) {
             notes.add("clip skipped for HLS streams")
         } else {
             onUpdate(1f, "Cutting clip…")
@@ -209,6 +209,9 @@ private suspend fun resolvePick(item: SongResult, mode: DownloadMode): StreamPic
     }
     if (item.kind == "archive") {
         val media = archiveDirect(item.url)
+        return StreamPick(media.url, media.ext, media.mime, item.title, item.uploader, null, media.note)
+    }
+    resolveAddonMedia(item)?.let { media ->
         return StreamPick(media.url, media.ext, media.mime, item.title, item.uploader, null, media.note)
     }
     val service = NewPipe.getServiceByUrl(item.url)
