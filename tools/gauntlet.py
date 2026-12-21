@@ -185,6 +185,94 @@ def scroll_to_text(targets, tries=8):
     return find_node(targets, nodes)
 
 
+
+def now_playing_open():
+    """True when the Now Playing sheet from PlayerSheet is on screen."""
+    nodes = dump_nodes() or []
+    texts = [norm((n["text"] or "") + " " + (n["desc"] or "")) for n in nodes]
+    if any("NOW PLAYING" in t for t in texts):
+        return True
+    return any("ADD BOOKMARK" in t for t in texts) and any("CLOSE" in t for t in texts)
+
+
+def open_now_playing(attempts=4, shot="now_playing_screen"):
+    """Open the full player from the mini player's Open button, confirming it opened."""
+    for i in range(attempts):
+        if now_playing_open():
+            return True
+        nodes = dump_nodes() or []
+        opens = [n for n in nodes if norm(n["text"]) == "OPEN" and n["cy"] > H * 0.55]
+        if opens:
+            target = max(opens, key=lambda n: n["cy"])
+            tap_xy(target["cx"], target["cy"], "mini player Open (try %d)" % (i + 1))
+        else:
+            log("mini player Open button not found (try %d)" % (i + 1))
+        time.sleep(2.2)
+        screenshot(shot)
+        log_texts("now_playing")
+        if now_playing_open():
+            return True
+        time.sleep(0.8)
+    log("Now Playing did not open after %d tries" % attempts)
+    return False
+
+
+def close_now_playing():
+    """Close the Now Playing sheet with its Close button; BACK only if it is open."""
+    if not now_playing_open():
+        return False
+    if tap_text(["Close"], timeout=4, label="Close Now Playing"):
+        time.sleep(1.2)
+        if not now_playing_open():
+            log("Now Playing closed with the Close button")
+            return True
+    if now_playing_open():
+        log("Now Playing still open; sending BACK once")
+        sh("input keyevent 4")
+        time.sleep(1.2)
+    return not now_playing_open()
+
+
+def open_settings():
+    """Get back to the Settings page, bringing Sonar back only when it is not on screen."""
+    for i in range(4):
+        if now_playing_open():
+            close_now_playing()
+            continue
+        nodes = dump_nodes() or []
+        settings_btn = None
+        for n in nodes:
+            if norm(n["text"]) == "SETTINGS":
+                settings_btn = n
+                break
+        if settings_btn:
+            tap_xy(settings_btn["cx"], settings_btn["cy"], "Settings")
+            time.sleep(2.0)
+            nodes = dump_nodes() or []
+            texts = [norm(n["text"] or "") for n in nodes]
+            if any(t in ("THEME", "MANAGE SOURCES", "APP") for t in texts) or (
+                "SETTINGS" in texts and "BACK" in texts
+            ):
+                return True
+            log("Settings tap did not open the Settings page")
+        else:
+            texts = [norm((n["text"] or "") + " " + (n["desc"] or "")) for n in nodes]
+            in_app = any(
+                "SONAR" in t or "PERSONAL USE ONLY" in t or "SEARCH AUDIO" in t for t in texts
+            )
+            if not in_app:
+                log("app is not on screen; bringing Sonar back")
+                sh("am start -n " + ACTIVITY, timeout=60)
+                time.sleep(2.5)
+                dismiss_system_prompt()
+            else:
+                log("Settings button not on this screen; tapping an on-screen Back or Close")
+                if not tap_text(["Back", "Close"], timeout=3, label="Back to main"):
+                    log("no on-screen Back or Close; leaving the screen as it is")
+                    time.sleep(1.0)
+        time.sleep(1.0)
+    return False
+
 def dismiss_system_prompt():
     for _ in range(4):
         nodes = dump_nodes()
@@ -366,19 +454,11 @@ def run():
             if nodes and find_node(["Preview"], nodes):
                 log("mini player is showing")
             screenshot("preview_after_5s")
-            # full-screen player reached from the mini player title if present
-            nodes = dump_nodes()
-            mini = None
-            for n in nodes or []:
-                if "preview" in (n["text"] + " " + n["desc"]).lower():
-                    mini = n
-                    break
-            if mini:
-                tap_xy(mini["cx"], mini["cy"], "mini player")
-                time.sleep(2.0)
-                screenshot("now_playing_screen")
-                log_texts("now_playing")
-                sh("input keyevent 4")
+            # full-screen player reached from the mini player's Open button
+            opened = open_now_playing(attempts=4, shot="now_playing_screen")
+            log("Now Playing opened from mini player: " + ("yes" if opened else "no"))
+            if opened:
+                close_now_playing()
                 time.sleep(1.0)
             tap_text(["Stop"], timeout=4, label="Stop preview")
             time.sleep(1.0)
@@ -387,8 +467,9 @@ def run():
             screenshot("search_no_results")
 
     # Settings
-    tap_text(["Settings"], timeout=6)
-    time.sleep(2.0)
+    reached_settings = open_settings()
+    log("Settings page reached: " + ("yes" if reached_settings else "no"))
+    time.sleep(1.0)
     screenshot("settings_top")
     log_texts("settings")
     swipe_up(1)
@@ -396,12 +477,21 @@ def run():
     swipe_up(1)
     screenshot("settings_lower")
 
-    n = scroll_to_text(["Manage sources"], tries=4)
+    n = scroll_to_text(["Manage sources"], tries=8)
+    if n and n["cy"] > H - 80:
+        swipe_up(1)
+        n = find_node(["Manage sources"], dump_nodes())
     if n:
         tap_xy(n["cx"], n["cy"], "Manage sources")
         time.sleep(2.0)
         screenshot("addons")
         log_texts("addons")
+        if not find_node(["Test all sources"], dump_nodes()):
+            log("Test all sources not on screen; re-tapping Manage sources once")
+            if tap_text(["Manage sources"], timeout=4, label="Manage sources (retry)"):
+                time.sleep(2.0)
+                screenshot("addons_retry")
+                log_texts("addons_retry")
         if tap_text(["Test all sources"], timeout=5, label="Test all sources"):
             time.sleep(4.0)
             deadline = time.time() + 45
@@ -487,6 +577,8 @@ def run():
                     time.sleep(3.0)
                     screenshot("now_playing")
                     tone_nodes = log_texts("now_playing")
+                    tone_open = now_playing_open()
+                    log("test tone opened Now Playing: " + ("yes" if tone_open else "no"))
                     bad = [
                         n["text"] for n in (tone_nodes or [])
                         if any(b in (n["text"] or "") for b in (
@@ -527,7 +619,10 @@ def run():
                         time.sleep(4.0)
                         screenshot("now_playing_lyrics")
                         log_texts("now_playing_lyrics")
-                    sh("input keyevent 4")
+                    if now_playing_open():
+                        close_now_playing()
+                    else:
+                        log("Now Playing was not open at the end of the test tone; no BACK sent")
                     time.sleep(1.2)
                 else:
                     log("Play test tone not found on Debug screen")
