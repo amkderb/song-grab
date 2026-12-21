@@ -63,10 +63,7 @@ jobs:
             RC=$?
             set -e
             adb logcat -d -v time > gauntlet/logcat_tail.txt 2>/dev/null || true
-            if grep -q "FATAL EXCEPTION" gauntlet/logcat.txt 2>/dev/null || grep -q "FATAL EXCEPTION" gauntlet/logcat_tail.txt 2>/dev/null; then
-              echo "FATAL EXCEPTION in logcat"
-              RC=1
-            fi
+            if grep -q "FATAL EXCEPTION" gauntlet/logcat.txt 2>/dev/null || grep -q "FATAL EXCEPTION" gauntlet/logcat_tail.txt 2>/dev/null; then echo "FATAL EXCEPTION in logcat"; RC=1; fi
             if [ ! -s gauntlet/logcat.txt ]; then echo "no logcat captured" > gauntlet/logcat.txt; fi
             if [ ! -s gauntlet/gauntlet_log.txt ]; then echo "no gauntlet log" > gauntlet/gauntlet_log.txt; fi
             exit $RC
