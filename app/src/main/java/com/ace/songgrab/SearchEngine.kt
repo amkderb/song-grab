@@ -595,7 +595,16 @@ suspend fun testSource(option: SourceOption): SourceReport {
     ensureNewPipe()
     val started = System.currentTimeMillis()
     val res = withContext(Dispatchers.IO) {
-        withTimeoutOrNull(12000L) { searchOne(option, "music", 3) }
+        withTimeoutOrNull(12000L) {
+            val first = searchOne(option, "music", 3)
+            // Bandcamp's "music" search is all artist entries; retry with a
+            // track query so the source gets a real health check.
+            if (first.items.isEmpty() && option == SourceOption.BANDCAMP) {
+                searchOne(option, "quran", 3)
+            } else {
+                first
+            }
+        }
     }
     val elapsed = System.currentTimeMillis() - started
     if (res == null) return SourceReport(option.id, option.label, 0, "Timed out after 12 seconds", elapsed)
