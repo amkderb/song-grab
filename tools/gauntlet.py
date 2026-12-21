@@ -321,12 +321,42 @@ def run():
         time.sleep(0.8)
         sh("input keyevent 4")  # hide keyboard
         time.sleep(0.8)
-        tap_text(["Search"], timeout=5, which="last", label="Search button")
-        time.sleep(2.0)
-        screenshot("search_loading")
-        time.sleep(8.0)
-        screenshot("search_results")
-        nodes = log_texts("results")
+        tapped = False
+        nodes = dump_nodes()
+        for n in nodes or []:
+            if norm(n["text"]) == "SEARCH" and n["cx"] > W * 0.5 and n["cy"] > H * 0.1:
+                tap_xy(n["cx"], n["cy"], "green Search button")
+                tapped = True
+                break
+        if not tapped:
+            tapped = tap_text(["Search"], timeout=5, which="last", label="Search button")
+        if tapped:
+            time.sleep(1.2)
+            screenshot("search_loading")
+            loading_nodes = log_texts("search_loading")
+            saw_searching = any(
+                "SEARCHING" in norm((n["text"] or "") + " " + (n["desc"] or ""))
+                for n in (loading_nodes or [])
+            )
+            log("Searching N sources line seen while in flight: " + ("yes" if saw_searching else "no"))
+            deadline = time.time() + 50
+            finished = False
+            while time.time() < deadline:
+                nodes = dump_nodes() or []
+                texts = [norm((n["text"] or "") + " " + (n["desc"] or "")) for n in nodes]
+                busy = any(t.startswith("SEARCHING") for t in texts)
+                if not busy and any(
+                    ("RESULTS" in t) or ("NO RESULTS" in t) or ("SEARCHED" in t)
+                    for t in texts
+                ):
+                    finished = True
+                    break
+                time.sleep(1.5)
+            log("search finished inside the 50 s wait: " + ("yes" if finished else "no"))
+            time.sleep(1.0)
+            screenshot("search_results")
+            log_texts("results")
+            nodes = dump_nodes()
         plays = find_all(["Play"], nodes) if nodes else []
         if plays and len(plays) > 0:
             tap_xy(plays[0]["cx"], plays[0]["cy"], "first result Play")
@@ -373,9 +403,61 @@ def run():
         screenshot("addons")
         log_texts("addons")
         if tap_text(["Test all sources"], timeout=5, label="Test all sources"):
-            time.sleep(14.0)
+            time.sleep(4.0)
+            deadline = time.time() + 45
+            while time.time() < deadline:
+                ns = dump_nodes() or []
+                still_testing = any("TESTING" in norm(n["text"] or "") for n in ns)
+                done_any = any(
+                    ("OK ·" in (n["text"] or "")) or ("Failed ·" in (n["text"] or ""))
+                    for n in ns
+                )
+                if not still_testing and done_any:
+                    break
+                time.sleep(2.0)
+            time.sleep(8.0)
+            found_tests = {}
+
+            def collect_addon_tests():
+                ns = dump_nodes() or []
+                pending_label = ""
+                for n in ns:
+                    t = (n["text"] or "").strip()
+                    if "· Add-on" in t or "· Built in" in t:
+                        pending_label = t.split(" · ")[0].strip()
+                    elif ("OK ·" in t or "Failed ·" in t) and pending_label:
+                        found_tests[pending_label] = t
+                return ns
+
+            ns = collect_addon_tests()
             screenshot("addons_test")
             log_texts("addons_test")
+            reached_end = False
+            for step in range(1, 6):
+                sh("input swipe 360 1050 360 380 450", timeout=30)
+                time.sleep(1.0)
+                ns = collect_addon_tests()
+                screenshot("addons_test_scroll_%d" % step)
+                texts = ", ".join((n["text"] or "")[:40] for n in ns[:16])
+                log("addons scroll %d texts: %s" % (step, texts))
+                if any("Spotify:" in (n["text"] or "") for n in ns):
+                    reached_end = True
+                    break
+            log("addons scrolled to the end: " + ("yes" if reached_end else "no"))
+            log("source tests seen: %d (%s)" % (
+                len(found_tests),
+                "; ".join("%s: %s" % (k, v) for k, v in found_tests.items()),
+            ))
+            missing = [s for s in [
+                "YouTube", "SoundCloud", "MediaCCC", "Bandcamp", "PeerTube",
+                "Internet Archive", "Jamendo", "Audius", "Dailymotion", "ccMixter",
+                "Free Music Archive", "Pixabay Music", "Vimeo",
+            ] if s not in found_tests]
+            log("source tests missing for: " + (", ".join(missing) if missing else "none"))
+            for _ in range(6):
+                sh("input swipe 360 400 360 1150 300", timeout=30)
+                time.sleep(0.4)
+            time.sleep(0.6)
         tap_text(["Back"], timeout=5)
         time.sleep(1.5)
     else:
@@ -402,9 +484,18 @@ def run():
                 tone = scroll_to_text(["Play test tone"], tries=4)
                 if tone:
                     tap_xy(tone["cx"], tone["cy"], "Play test tone")
-                    time.sleep(2.5)
+                    time.sleep(3.0)
                     screenshot("now_playing")
-                    log_texts("now_playing")
+                    tone_nodes = log_texts("now_playing")
+                    bad = [
+                        n["text"] for n in (tone_nodes or [])
+                        if any(b in (n["text"] or "") for b in (
+                            "No internet", "Could not play", "Could not open",
+                            "not found", "can't be decoded",
+                        ))
+                    ]
+                    log("test tone error text: " + (bad[0] if bad else "none"))
+                    log("test tone playing: " + ("yes" if find_node(["Pause"], tone_nodes) else "no"))
                     tap_text(["Pause"], timeout=4, label="Pause")
                     time.sleep(1.0)
                     screenshot("now_playing_paused")

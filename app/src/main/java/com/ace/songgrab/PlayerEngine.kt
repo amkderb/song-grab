@@ -183,7 +183,7 @@ object PlayerHub {
 
         override fun onPlayerError(error: PlaybackException) {
             isBuffering = false
-            val text = playerErrorText(error)
+            val text = playerErrorText(error, current?.local == true)
             errorText = text
             onErrorCb?.invoke(text)
         }
@@ -399,10 +399,24 @@ object PlayerHub {
         p.edit().putString("bookmarks_json", root.toString()).apply()
     }
 
+    /** A bare local path has no URL scheme, so ExoPlayer cannot open it: give it file://. */
+    private fun localUri(ref: String): String {
+        val t = ref.trim()
+        return if (
+            t.startsWith("file://") || t.startsWith("content://") ||
+            t.startsWith("http://") || t.startsWith("https://")
+        ) {
+            t
+        } else {
+            Uri.fromFile(java.io.File(t)).toString()
+        }
+    }
+
     @OptIn(UnstableApi::class)
     private fun mediaItemFor(t: TrackInfo): MediaItem {
+        val uri = if (t.local) Uri.parse(localUri(t.url)) else Uri.parse(t.url)
         return MediaItem.Builder()
-            .setUri(Uri.parse(t.url))
+            .setUri(uri)
             .setMediaId(t.url)
             .setMediaMetadata(
                 MediaMetadata.Builder()
@@ -437,7 +451,7 @@ object PlayerHub {
         onDone: () -> Unit = {},
         onError: (String) -> Unit = {}
     ): Boolean {
-        val track = TrackInfo(url = ref, title = title, artist = artist, local = true)
+        val track = TrackInfo(url = localUri(ref), title = title, artist = artist, local = true)
         return start(context, track, emptyList(), -1, onStarted, onDone, onError)
     }
 
@@ -832,26 +846,35 @@ object PlayerHub {
     }
 }
 
-private fun playerErrorText(error: PlaybackException): String {
+private fun playerErrorText(error: PlaybackException, local: Boolean = false): String {
     val name = PlaybackException.getErrorCodeName(error.errorCode)
     val detail = error.cause?.takeIf { it !== error }?.message?.takeIf { it.isNotBlank() }
     val friendly = when (name) {
         "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED",
-        "ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT" -> "No internet connection for this stream"
-        "ERROR_CODE_IO_BAD_HTTP_STATUS" -> "The server refused this stream (expired link or blocked)"
-        "ERROR_CODE_IO_FILE_NOT_FOUND" -> "The stream link was not found (it may have expired)"
-        "ERROR_CODE_IO_NO_PERMISSION" -> "Android blocked this stream"
+        "ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT" ->
+            if (local) "Could not open this local file" else "No internet connection for this stream"
+        "ERROR_CODE_IO_BAD_HTTP_STATUS" ->
+            if (local) "Could not open this local file" else "The server refused this stream (expired link or blocked)"
+        "ERROR_CODE_IO_FILE_NOT_FOUND" ->
+            if (local) "The saved file was not found (it may have been moved or deleted)"
+            else "The stream link was not found (it may have expired)"
+        "ERROR_CODE_IO_NO_PERMISSION" ->
+            if (local) "Android blocked this local file" else "Android blocked this stream"
         "ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED" -> "This link is not HTTPS, so Android blocked it"
-        "ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE" -> "The server sent something that isn't audio"
-        "ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE" -> "The stream ended early"
-        "ERROR_CODE_TIMEOUT" -> "The stream timed out"
+        "ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE" ->
+            if (local) "This local file is not audio" else "The server sent something that isn't audio"
+        "ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE" ->
+            if (local) "The local file ended early" else "The stream ended early"
+        "ERROR_CODE_TIMEOUT" ->
+            if (local) "Opening the local file timed out" else "The stream timed out"
         "ERROR_CODE_DECODING_FAILED",
         "ERROR_CODE_DECODING_FORMAT_UNSUPPORTED",
         "ERROR_CODE_DECODER_INIT_FAILED" -> "This audio can't be decoded on this phone"
         "ERROR_CODE_PARSING_CONTAINER_MALFORMED",
         "ERROR_CODE_PARSING_MANIFEST_MALFORMED",
-        "ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED" -> "The stream data was unreadable"
-        else -> "Could not play this stream"
+        "ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED" ->
+            if (local) "This local file could not be read" else "The stream data was unreadable"
+        else -> if (local) "Could not play this local file" else "Could not play this stream"
     }
     return if (detail != null) "$friendly ($detail)" else friendly
 }

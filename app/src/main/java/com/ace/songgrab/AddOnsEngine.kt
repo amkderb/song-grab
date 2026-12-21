@@ -60,7 +60,8 @@ private fun addonGetTextWith(
     url: String,
     accept: String,
     referer: String? = null,
-    timeoutMs: Int = 20000
+    timeoutMs: Int = 20000,
+    cookie: String? = null
 ): String {
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.instanceFollowRedirects = true
@@ -70,6 +71,7 @@ private fun addonGetTextWith(
     conn.setRequestProperty("Accept", accept)
     conn.setRequestProperty("Accept-Language", "en-US,en;q=0.9")
     if (referer != null) conn.setRequestProperty("Referer", referer)
+    if (cookie != null) conn.setRequestProperty("Cookie", cookie)
     try {
         val code = conn.responseCode
         if (code !in 200..299) throw IOException("HTTP $code")
@@ -1018,6 +1020,66 @@ fun jamendoDirect(trackUrl: String): DirectMedia {
         "audio/mpeg",
         null
     )
+}
+
+/* -------------------------------- Bandcamp -------------------------------- */
+
+/**
+ * Bandcamp's HTML search page refuses plain clients with a browser check until
+ * the request carries the "identity" cookie (the fix NewPipe made in 2026), so
+ * search is done here with that cookie and the same result markup parsed out.
+ */
+fun bandcampSearch(query: String, limit: Int): List<SongResult> {
+    val q = URLEncoder.encode(query, "UTF-8").replace("+", "%20")
+    val html = addonGetTextWith(
+        "https://bandcamp.com/search?q=$q&page=1",
+        "text/html,application/xhtml+xml",
+        cookie = "identity"
+    )
+    if (!html.contains("searchresult", ignoreCase = true) &&
+        html.contains("verifying your browser", ignoreCase = true)
+    ) {
+        throw IOException("Bandcamp showed a browser check instead of results")
+    }
+    val out = ArrayList<SongResult>()
+    val seen = HashSet<String>()
+    val chunks = html.split("class=\"searchresult").drop(1)
+    for (chunk in chunks) {
+        val type = Regex("<div class=\"itemtype\">\\s*([^<]+?)\\s*</div>")
+            .find(chunk)?.groupValues?.get(1)?.trim()?.uppercase().orEmpty()
+        if (type != "TRACK" && type != "ALBUM") continue
+        val headingRaw = Regex("<div class=\"heading\">(.*?)</div>", RegexOption.DOT_MATCHES_ALL)
+            .find(chunk)?.groupValues?.get(1).orEmpty()
+        val title = htmlUnescape(headingRaw.replace(Regex("<[^>]+>"), " "))
+            .replace(Regex("\\s+"), " ").trim()
+        val subRaw = Regex("<div class=\"subhead\">(.*?)</div>", RegexOption.DOT_MATCHES_ALL)
+            .find(chunk)?.groupValues?.get(1).orEmpty()
+        var artist = htmlUnescape(subRaw.replace(Regex("<[^>]+>"), " "))
+            .replace(Regex("\\s+"), " ").trim()
+        if (artist.startsWith("by ")) artist = artist.substring(3).trim()
+        val urlRaw = Regex("<div class=\"itemurl\">(.*?)</div>", RegexOption.DOT_MATCHES_ALL)
+            .find(chunk)?.groupValues?.get(1).orEmpty()
+        val href = Regex("href=\"([^\"]+)\"").find(urlRaw)?.groupValues?.get(1).orEmpty()
+        val anchorText = htmlUnescape(urlRaw.replace(Regex("<[^>]+>"), " ")).trim()
+        var hrefClean = htmlUnescape(href)
+        val qIdx = hrefClean.indexOf("?from=")
+        if (qIdx > 0) hrefClean = hrefClean.substring(0, qIdx)
+        val url = firstHttp(anchorText, hrefClean)
+        if (url.isBlank() || !url.contains(".bandcamp.com")) continue
+        if (!seen.add(url)) continue
+        out.add(
+            SongResult(
+                url = url,
+                title = title.ifBlank { "Untitled" },
+                uploader = artist,
+                duration = 0L,
+                kind = if (type == "ALBUM") "playlist" else "audio",
+                source = "Bandcamp"
+            )
+        )
+        if (out.size >= limit) break
+    }
+    return out
 }
 
 /* ------------------------- Add-on URL dispatch ---------------------------- */

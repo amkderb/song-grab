@@ -243,6 +243,8 @@ fun SonarScreen(
     var sourceReports by remember { mutableStateOf<List<SourceReport>>(emptyList()) }
     var filterSource by remember { mutableStateOf("all") }
     var searching by remember { mutableStateOf(false) }
+    var hasSearched by remember { mutableStateOf(false) }
+    var searchSeq by remember { mutableStateOf(0) }
     var message by remember { mutableStateOf<String?>(null) }
     var messageIsError by remember { mutableStateOf(true) }
     var pending by remember { mutableStateOf<Pair<SongResult, DownloadMode>?>(null) }
@@ -523,7 +525,10 @@ fun SonarScreen(
     fun runSearch(raw: String, forceFilter: String? = null) {
         val text = raw.trim()
         if (text.isEmpty()) return
+        val seq = searchSeq + 1
+        searchSeq = seq
         searching = true
+        hasSearched = false
         message = null
         messageIsError = true
         selected = emptySet()
@@ -568,7 +573,10 @@ fun SonarScreen(
                 message = "Failed: ${e.message ?: e.javaClass.simpleName}"
                 messageIsError = true
             } finally {
-                searching = false
+                if (searchSeq == seq) {
+                    searching = false
+                    hasSearched = true
+                }
             }
         }
     }
@@ -676,7 +684,10 @@ fun SonarScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         value = query,
-                        onValueChange = { query = it },
+                        onValueChange = {
+                            query = it
+                            if (results.isEmpty()) hasSearched = false
+                        },
                         modifier = Modifier.weight(1f),
                         placeholder = { Text("Search audio, or paste a link") },
                         singleLine = true
@@ -782,8 +793,8 @@ fun SonarScreen(
                 if (searching) {
                     Text(
                         "Searching ${loadEnabledSources(prefs).size} sources…",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary
                     )
                 }
 
@@ -870,6 +881,16 @@ fun SonarScreen(
                             SearchSkeleton()
                         }
                     }
+                    if (!searching && sourceReports.isNotEmpty()) {
+                        item(key = "source-reports") {
+                            SourceReportBlock(
+                                reports = sourceReports,
+                                filterSource = filterSource,
+                                onFilter = { filterSource = it },
+                                showFilterChips = results.isNotEmpty()
+                            )
+                        }
+                    }
                     if (results.isNotEmpty() && !searching) {
                         item(key = "results-title") {
                             Column {
@@ -909,36 +930,6 @@ fun SonarScreen(
                                     ) {
                                         Text("Download all (${results.size}) as audio")
                                     }
-                                }
-                                if (sourceReports.isNotEmpty()) {
-                                    Spacer(Modifier.height(6.dp))
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState()),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        ChipButton("All sources", filterSource == "all") { filterSource = "all" }
-                                        for (report in sourceReports) {
-                                            val label = if (report.error != null && report.count == 0) {
-                                                "${report.label} !"
-                                            } else {
-                                                "${report.label} ${report.count}"
-                                            }
-                                            ChipButton(label, filterSource == report.label) {
-                                                filterSource = report.label
-                                            }
-                                        }
-                                    }
-                                    val slowest = sourceReports.maxOfOrNull { it.ms } ?: 0L
-                                    val secs = String.format(java.util.Locale.US, "%.1f", slowest / 1000.0)
-                                    val failed = sourceReports.filter { it.error != null }.map { it.label }
-                                    Text(
-                                        "Searched ${sourceReports.size} sources · $secs s" +
-                                            (if (failed.isNotEmpty()) " · failed: ${failed.joinToString(", ")}" else ""),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (failed.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
                                 }
                             }
                         }
@@ -993,7 +984,7 @@ fun SonarScreen(
                             }
                         }
                     }
-                    if (!searching && shownResults.isEmpty() && query.isNotBlank()) {
+                    if (!searching && hasSearched && shownResults.isEmpty()) {
                         item(key = "search-empty") {
                             EmptySonar(message = message ?: "No results found")
                         }
@@ -1208,6 +1199,64 @@ private fun TabButton(label: String, selected: Boolean, onClick: () -> Unit) {
             contentAlignment = Alignment.Center
         ) {
             Text(label, color = fg)
+        }
+    }
+}
+
+@Composable
+private fun SourceReportBlock(
+    reports: List<SourceReport>,
+    filterSource: String,
+    onFilter: (String) -> Unit,
+    showFilterChips: Boolean
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        if (showFilterChips) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ChipButton("All sources", filterSource == "all") { onFilter("all") }
+                for (report in reports) {
+                    val label = if (report.error != null && report.count == 0) {
+                        "${report.label} !"
+                    } else {
+                        "${report.label} ${report.count}"
+                    }
+                    ChipButton(label, filterSource == report.label) {
+                        onFilter(report.label)
+                    }
+                }
+            }
+        }
+        val slowest = reports.maxOfOrNull { it.ms } ?: 0L
+        val secs = String.format(java.util.Locale.US, "%.1f", slowest / 1000.0)
+        val failed = reports.filter { it.error != null }
+        Text(
+            "Searched ${reports.size} sources · $secs s · ${reports.size - failed.size} ok" +
+                (if (failed.isNotEmpty()) " · ${failed.size} failed" else ""),
+            style = MaterialTheme.typography.labelSmall,
+            color = if (failed.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            reports.joinToString(" · ") { r ->
+                if (r.error != null) "${r.label}: failed" else "${r.label} ${r.count}"
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis
+        )
+        for (report in failed) {
+            Text(
+                "${report.label}: ${report.error}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

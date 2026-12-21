@@ -183,6 +183,10 @@ private fun searchOne(option: SourceOption, query: String, limit: Int): OneSourc
                 }
                 return if (items.isEmpty()) OneSource(option, emptyList(), "No Jamendo results") else OneSource(option, items, null)
             }
+            SourceOption.BANDCAMP -> {
+                val items = bandcampSearch(query, limit)
+                return if (items.isEmpty()) OneSource(option, emptyList(), "No Bandcamp results") else OneSource(option, items, null)
+            }
             SourceOption.SOUNDCLOUD -> {
                 val custom = try {
                     soundcloudSearch(query, limit)

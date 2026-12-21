@@ -127,7 +127,7 @@ fun DebugScreen(onBack: () -> Unit, onOpenPlayer: () -> Unit = {}) {
                 val file = writeTestTone(context)
                 val started = PlayerHub.playLocal(
                     context,
-                    file.absolutePath,
+                    android.net.Uri.fromFile(file).toString(),
                     "Sonar test tone",
                     "Debug · 8 second tone"
                 )
