@@ -139,6 +139,7 @@ fun SonarScreen(
     onOpenPlayer: () -> Unit = {},
     folderUri: String?,
     settings: AppSettings,
+    onOpenBatch: (String) -> Unit = {},
     initialQuery: String? = null,
     onInitialQueryUsed: () -> Unit = {}
 ) {
@@ -474,8 +475,8 @@ fun SonarScreen(
         lyricsLoading = true
         scope.launch {
             try {
-                val pair = lyricsArtistTitle(item)
-                val text = withContext(Dispatchers.IO) { fetchLyrics(pair.first, pair.second) }
+                val pair = bestLyricsArtistTitle(item)
+                val text = withContext(Dispatchers.IO) { fetchLyricsSmart(pair.first, pair.second) }
                 lyricsText = text
             } catch (e: CancellationException) {
                 throw e
@@ -727,6 +728,15 @@ fun SonarScreen(
                         enabled = !searching
                     ) {
                         Text("Paste")
+                    }
+                    TextButton(
+                        onClick = {
+                            val pasted = clipboard.getText()?.text?.trim().orEmpty()
+                            message = null
+                            onOpenBatch(pasted)
+                        }
+                    ) {
+                        Text("PASTE LIST")
                     }
                     Text(
                         "Save to: $folderLabel",
