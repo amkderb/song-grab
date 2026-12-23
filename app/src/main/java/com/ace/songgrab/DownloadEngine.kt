@@ -8,8 +8,12 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.documentfile.provider.DocumentFile
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import java.io.File
@@ -90,6 +94,10 @@ suspend fun downloadItem(
     if (clipAsked && !clipValid) notes.add("clip end was before start, so the whole file was saved")
     val clipStartMs = if (clipValid && entry.clipStartSec > 0) entry.clipStartSec * 1000L else 0L
     val clipEndMs = if (clipValid && entry.clipEndSec > 0) entry.clipEndSec * 1000L else 0L
+    val pickExt = pick.suffix.lowercase()
+    val deferPost = entry.mode == DownloadMode.AUDIO && !clipValid && !item.direct &&
+        !looksLikeHls(pick.url, pick.suffix) &&
+        (pickExt == "m4a" || pickExt == "mp4" || pickExt == "aac" || pickExt == "mp3")
 
     var finalExt: String
     var finalMime: String
@@ -122,7 +130,7 @@ suspend fun downloadItem(
         finalExt = pick.suffix.lowercase()
         finalMime = pick.mime
 
-        if (entry.mode == DownloadMode.AUDIO && (!item.direct || clipValid)) {
+        if (entry.mode == DownloadMode.AUDIO && (!item.direct || clipValid) && !deferPost) {
             val wantTrim = clipValid
             if (finalExt == "m4a" || finalExt == "mp4" || finalExt == "aac") {
                 onUpdate(1f, if (wantTrim) "Cutting clip and converting…" else "Converting to mp3…")
@@ -182,7 +190,7 @@ suspend fun downloadItem(
         }
     }
 
-    if (finalExt == "mp3" || finalExt == "m4a" || finalExt == "mp4") {
+    if (!deferPost && (finalExt == "mp3" || finalExt == "m4a" || finalExt == "mp4")) {
         onUpdate(1f, "Writing tags…")
         val cover = fetchThumbBytes(pick.coverUrl)
         val tagTitle = pick.title.ifBlank { item.title }
@@ -208,6 +216,16 @@ suspend fun downloadItem(
     try {
         temp.delete()
     } catch (_: Exception) {
+    }
+    if (deferPost) {
+        val coverUrl = pick.coverUrl
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            try {
+                finishAudioDownload(context, entry, saved, folderUri, coverUrl, sourceName, base)
+            } catch (e: Exception) {
+                recordLastError(context, "background finish failed: ${e.message ?: e.javaClass.simpleName}")
+            }
+        }
     }
     val note = notes.joinToString(" · ").takeIf { it.isNotBlank() }
     return saved.copy(note = note)

@@ -152,7 +152,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         crashText = readCrash(this)
-        widgetQuery = launchQueryFrom(intent)
+        val incomingBatch = launchBatchFrom(intent)
+        sonarBatchImport = incomingBatch
+        widgetQuery = if (incomingBatch == null) launchQueryFrom(intent) else null
         setContent {
             val crash = crashText
             if (crash != null) {
@@ -167,7 +169,9 @@ class MainActivity : ComponentActivity() {
             } else {
                 SonarAppRoot(
                     widgetQuery = widgetQuery,
-                    onWidgetQueryUsed = { widgetQuery = null }
+                    batchImport = sonarBatchImport,
+                    onWidgetQueryUsed = { widgetQuery = null },
+                    onBatchImportUsed = { sonarBatchImport = null }
                 )
             }
         }
@@ -176,8 +180,14 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        val q = launchQueryFrom(intent)
-        if (q != null) widgetQuery = q
+        val incomingBatch = launchBatchFrom(intent)
+        if (incomingBatch != null) {
+            sonarBatchImport = incomingBatch
+            widgetQuery = null
+        } else {
+            val q = launchQueryFrom(intent)
+            if (q != null) widgetQuery = q
+        }
     }
 
     /** A widget query, a link shared into Sonar from another app's share sheet. */
@@ -189,6 +199,20 @@ class MainActivity : ComponentActivity() {
         if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("text/") == true) {
             val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return null
             return extractSharedQuery(text)
+        }
+        return null
+    }
+
+    /** A batch list from a songgrab://batch or .../import?list= link, or a multi-line shared list. */
+    private fun launchBatchFrom(intent: Intent?): String? {
+        if (intent == null) return null
+        if (intent.action == Intent.ACTION_VIEW) {
+            batchListFromUri(intent.data)?.let { return it }
+        }
+        if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("text/") == true) {
+            val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return null
+            batchListFromSharedText(text)?.let { return it }
+            if (looksLikeBatchList(text)) return text
         }
         return null
     }
@@ -211,16 +235,29 @@ fun extractSharedQuery(raw: String): String {
 }
 
 @Composable
-fun SonarAppRoot(widgetQuery: String? = null, onWidgetQueryUsed: () -> Unit = {}) {
+fun SonarAppRoot(
+    widgetQuery: String? = null,
+    batchImport: String? = null,
+    onWidgetQueryUsed: () -> Unit = {},
+    onBatchImportUsed: () -> Unit = {}
+) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("songgrab", Context.MODE_PRIVATE) }
     var settings by remember { mutableStateOf(loadSettings(prefs)) }
     var showSettings by remember { mutableStateOf(false) }
     var showPlayer by remember { mutableStateOf(false) }
     var showSplash by remember { mutableStateOf(true) }
+    var batchList by remember { mutableStateOf<String?>(null) }
     androidx.compose.runtime.LaunchedEffect(Unit) {
         kotlinx.coroutines.delay(1300)
         showSplash = false
+    }
+    androidx.compose.runtime.LaunchedEffect(batchImport) {
+        val b = batchImport
+        if (b != null) {
+            batchList = b
+            onBatchImportUsed()
+        }
     }
     val configuration = LocalConfiguration.current
     val systemDark = (configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
@@ -246,6 +283,7 @@ fun SonarAppRoot(widgetQuery: String? = null, onWidgetQueryUsed: () -> Unit = {}
                     onOpenPlayer = { showPlayer = true },
                     folderUri = folderUri,
                     settings = settings,
+                    onOpenBatch = { text -> batchList = text },
                     initialQuery = widgetQuery,
                     onInitialQueryUsed = onWidgetQueryUsed
                 )
@@ -292,6 +330,20 @@ fun SonarAppRoot(widgetQuery: String? = null, onWidgetQueryUsed: () -> Unit = {}
                     ) {
                         NowPlayingSheet(onClose = { showPlayer = false })
                     }
+                }
+            }
+            val activeBatch = batchList
+            if (activeBatch != null) {
+                BackHandler { batchList = null }
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    BatchDownloadScreen(
+                        initialList = activeBatch,
+                        folderUri = folderUri,
+                        onClose = { batchList = null }
+                    )
                 }
             }
             AnimatedVisibility(

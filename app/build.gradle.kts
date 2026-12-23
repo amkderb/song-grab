@@ -11,8 +11,8 @@ android {
         applicationId = "com.ace.songgrab"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "2.5"
+        versionCode = 9
+        versionName = "2.6"
         buildConfigField("String", "GIT_SHA", "\"${System.getenv("GITHUB_SHA") ?: "local"}\"")
     }
 
