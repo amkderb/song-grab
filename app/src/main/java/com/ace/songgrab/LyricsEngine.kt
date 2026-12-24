@@ -29,9 +29,14 @@ import java.util.Locale
  *  - successful lookups are kept in a small memory and on-disk cache so the
  *    same song is not requested again.
  */
-data class LyricsHit(val text: String, val synced: Boolean, val source: String)
+data class LyricsHit(
+    val text: String,
+    val synced: Boolean,
+    val source: String,
+    val offsetMs: Long = 0L
+)
 
-internal const val LYRICS_USER_AGENT = "Sonar/2.8 (Android; https://github.com/amkderb/song-grab)"
+internal const val LYRICS_USER_AGENT = "Sonar/2.9 (Android; https://github.com/amkderb/song-grab)"
 
 internal fun lyricsUrlEncode(s: String): String = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 
@@ -283,9 +288,10 @@ private fun lrclibFromObject(body: String): LyricsHit? {
         if (o.optBoolean("instrumental", false)) return null
         val synced = o.optString("syncedLyrics").takeIf { it.isNotBlank() }
         val plain = o.optString("plainLyrics").takeIf { it.isNotBlank() }
+        val offset = o.optLong("offset", 0L)
         when {
-            synced != null -> LyricsHit(synced, true, "LRCLIB")
-            plain != null -> LyricsHit(plain, false, "LRCLIB")
+            synced != null -> LyricsHit(synced, true, "LRCLIB", offset)
+            plain != null -> LyricsHit(plain, false, "LRCLIB", offset)
             else -> null
         }
     } catch (_: Exception) {
@@ -312,7 +318,11 @@ private fun lrclibPick(body: String, query: String): LyricsHit? {
             if (tn.isNotBlank() && tn.equals(query, true)) score += 3
             if (tn.isNotBlank() && q.contains(tn.lowercase(Locale.ROOT))) score += 1
             if (an.isNotBlank() && q.contains(an.lowercase(Locale.ROOT))) score += 2
-            val hit = if (synced != null) LyricsHit(synced, true, "LRCLIB") else LyricsHit(plain!!, false, "LRCLIB")
+            // 2.9: prefer synced lyrics over plain when the match is close.
+            if (synced != null) score += 1
+            val offset = o.optLong("offset", 0L)
+            val hit = if (synced != null) LyricsHit(synced, true, "LRCLIB", offset)
+            else LyricsHit(plain!!, false, "LRCLIB", offset)
             if (score > bestScore) {
                 bestScore = score
                 best = hit
@@ -546,7 +556,7 @@ object LyricsCache {
             val o = JSONObject(f.readText())
             val text = o.optString("text")
             if (text.isBlank()) return null
-            val hit = LyricsHit(text, o.optBoolean("synced", false), o.optString("source", "cache"))
+            val hit = LyricsHit(text, o.optBoolean("synced", false), o.optString("source", "cache"), o.optLong("offset", 0L))
             synchronized(lock) { mem[key] = hit }
             hit
         } catch (_: Exception) {
@@ -566,6 +576,7 @@ object LyricsCache {
                     put("text", hit.text)
                     put("synced", hit.synced)
                     put("source", hit.source)
+                    put("offset", hit.offsetMs)
                     put("ts", System.currentTimeMillis())
                 }.toString()
             )
@@ -617,4 +628,10 @@ fun fetchLyricsSmart(
     val hit = lookupLyricsCached(artist, title, extraTitles)
         ?: throw IOException("No lyrics found for this song")
     return if (hit.synced) stripLrcTimestamps(hit.text) else hit.text
+}
+
+
+/** 2.9: raw hit for the synced Now Playing lyrics panel (keeps LRC timestamps and the LRCLIB offset). */
+fun fetchLyricsHit(artist: String, title: String): LyricsHit? {
+    return lookupLyricsCached(artist, title)
 }

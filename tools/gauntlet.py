@@ -572,7 +572,7 @@ def run():
                 # The Debug screen carries a self-made 8 second test tone, so
                 # the Gauntlet can drive the player without any network.
                 dn = dump_nodes() or []
-                log("debug version 2.8: " + ("yes" if any("2.8" in (n["text"] or "") for n in dn) else "no"))
+                log("debug version 2.9: " + ("yes" if any("2.9" in (n["text"] or "") for n in dn) else "no"))
                 tone = scroll_to_text(["Play test tone"], tries=4)
                 if tone:
                     tap_xy(tone["cx"], tone["cy"], "Play test tone")
@@ -595,6 +595,31 @@ def run():
                     screenshot("now_playing_paused")
                     tap_text(["Play"], timeout=4, which="last", label="Play")
                     time.sleep(0.8)
+                    # 2.9: tap the start of the scrubber (seek to 0) and make sure it sticks
+                    scr = None
+                    for _ in range(4):
+                        sn = dump_nodes() or []
+                        scr = next((n for n in sn if "SCRUBBER" in norm(n["desc"])), None)
+                        if scr:
+                            break
+                        time.sleep(0.5)
+                    if scr:
+                        sh("input tap %d %d" % (scr["x1"] + 6, scr["cy"]))
+                        time.sleep(1.2)
+                        sz = dump_nodes() or []
+                        times = [n["text"] for n in sz if re.match(r"^\d+:\d{2}$", n["text"] or "")]
+                        zero = any(t in ("0:00", "0:01") for t in times)
+                        playing = find_node(["Pause"], sz) is not None
+                        log("2.9 seek to start: " + ("yes" if zero else "no") + " times=" + ",".join(times[:4]))
+                        log("2.9 still playing after seek: " + ("yes" if playing else "no"))
+                        screenshot("now_playing_seek_zero")
+                        time.sleep(1.0)
+                        sz2 = dump_nodes() or []
+                        times2 = [n["text"] for n in sz2 if re.match(r"^\d+:\d{2}$", n["text"] or "")]
+                        held = any(t in ("0:00", "0:01", "0:02", "0:03", "0:04") for t in times2)
+                        log("2.9 seek to start held: " + ("yes" if held else "no") + " times=" + ",".join(times2[:4]))
+                    else:
+                        log("Scrubber not found in Now Playing")
                     tap_text(["+10s"], timeout=4)
                     time.sleep(0.6)
                     screenshot("now_playing_after_skip")
@@ -621,6 +646,20 @@ def run():
                         time.sleep(4.0)
                         screenshot("now_playing_lyrics")
                         log_texts("now_playing_lyrics")
+                        ln = dump_nodes() or []
+                        has_ctl = find_node(["Lyric +0.5s"], ln) is not None and find_node(["Lyric -0.5s"], ln) is not None
+                        log("2.9 lyric offset controls: " + ("yes" if has_ctl else "no"))
+                        ob = find_node(["Lyric +0.5s"], ln)
+                        if ob:
+                            tap_xy(ob["cx"], ob["cy"], "Lyric +0.5s")
+                            time.sleep(0.8)
+                            ln2 = dump_nodes() or []
+                            off_ok = any(
+                                "lyric offset" in (n["text"] or "").lower() and "+0.5s" in (n["text"] or "")
+                                for n in ln2
+                            )
+                            log("2.9 lyric offset +0.5s: " + ("yes" if off_ok else "no"))
+                            screenshot("now_playing_lyrics_offset")
                     if now_playing_open():
                         close_now_playing()
                     else:
@@ -673,6 +712,16 @@ def run():
                     screenshot("debug_lyrics_test")
                 else:
                     log("Test lyrics button not found on Debug screen")
+                ts = scroll_to_text(["Test lyric sync"], tries=6)
+                if ts:
+                    tap_xy(ts["cx"], ts["cy"], "Test lyric sync")
+                    time.sleep(1.0)
+                    sn = dump_nodes() or []
+                    sy = next((n["text"] for n in sn if "lyric sync:" in (n["text"] or "")), "")
+                    log("2.9 lyric sync test: " + (sy or "not shown"))
+                    screenshot("debug_lyric_sync")
+                else:
+                    log("Test lyric sync button not found on Debug screen")
             tap_text(["Back"], timeout=5)
             time.sleep(1.5)
         else:

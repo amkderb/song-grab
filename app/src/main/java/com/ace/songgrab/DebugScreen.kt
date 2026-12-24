@@ -203,6 +203,21 @@ fun DebugScreen(onBack: () -> Unit, onOpenPlayer: () -> Unit = {}) {
                 Text("Test lyrics")
             }
         }
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = {
+                val sample = "[00:02.00]First line\n[01:00.00]Second line\n[03:00.00]Last line"
+                val lines = parseTimedLyrics(sample)
+                val shift = computeLyricShift(lines, 210000L, 0L)
+                val plain = parseTimedLyrics("just a plain line\nanother plain line")
+                val ok = lines.size == 3 && lines.first().timeMs == 2000L && shift == 19500L &&
+                    plain.size == 2 && plain.all { it.timeMs < 0L }
+                testResult = if (ok) "lyric sync: ok shift $shift ms · ${lines.size} lines"
+                else "lyric sync: FAIL lines=${lines.size} shift=$shift plain=${plain.size}"
+            }) {
+                Text("Test lyric sync")
+            }
+        }
         testResult?.let { res ->
             Spacer(Modifier.height(6.dp))
             Text(res, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -12,6 +12,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -60,6 +61,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import android.content.SharedPreferences
+import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -68,7 +71,7 @@ import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.sin
 
-private data class LyricLine(val timeMs: Long, val text: String)
+internal data class LyricLine(val timeMs: Long, val text: String)
 
 private fun formatMs(ms: Long): String {
     val total = (ms / 1000L).coerceAtLeast(0L)
@@ -79,15 +82,20 @@ private fun formatMs(ms: Long): String {
     else String.format(java.util.Locale.US, "%d:%02d", m, s)
 }
 
-private fun parseTimedLyrics(raw: String, durationMs: Long): List<LyricLine> {
+/**
+ * 2.9: real LRC timestamps are kept (a line with several tags gets one entry
+ * per tag). A plain-lyrics text with no [mm:ss] tags comes back with timeMs
+ * = -1 for every line so the panel shows it without pretending to be synced.
+ */
+internal fun parseTimedLyrics(raw: String): List<LyricLine> {
     val lrc = Regex("\\[(\\d{1,2}):(\\d{2})(?:[.:](\\d{1,3}))?]")
-    val rawLines = raw.lines().map { it.trim() }.filter { it.isNotEmpty() }
+    val rawLines = raw.replace(Regex("\\r\\n?"), "\n").lines().map { it.trim() }.filter { it.isNotEmpty() }
     val timed = ArrayList<LyricLine>()
+    val plain = ArrayList<String>()
     for (line in rawLines) {
-        var found = false
+        val stamps = ArrayList<Long>()
         var lastEnd = 0
         for (m in lrc.findAll(line)) {
-            found = true
             val mm = m.groupValues[1].toLongOrNull() ?: 0L
             val ss = m.groupValues[2].toLongOrNull() ?: 0L
             val frac = m.groupValues[3]
@@ -97,24 +105,70 @@ private fun parseTimedLyrics(raw: String, durationMs: Long): List<LyricLine> {
                 frac.length == 2 -> frac.toLong() * 10
                 else -> frac.take(3).toLong()
             }
-            timed.add(LyricLine(mm * 60000L + ss * 1000L + extra, ""))
+            stamps.add(mm * 60000L + ss * 1000L + extra)
             lastEnd = m.range.last + 1
         }
-        if (found) {
+        if (stamps.isNotEmpty()) {
             val text = line.substring(lastEnd).trim()
-            if (timed.isNotEmpty() && text.isNotEmpty()) {
-                val last = timed.removeAt(timed.size - 1)
-                timed.add(LyricLine(last.timeMs, text))
+            if (text.isNotEmpty()) {
+                for (t in stamps) timed.add(LyricLine(t, text))
             }
+        } else {
+            val tag = line.startsWith("[") && line.endsWith("]")
+            if (!tag) plain.add(line)
         }
     }
-    if (timed.isNotEmpty()) {
-        return timed.sortedBy { it.timeMs }
-    }
-    val plain = rawLines
+    if (timed.isNotEmpty()) return timed.sortedBy { it.timeMs }
     if (plain.isEmpty()) return emptyList()
-    val step = if (durationMs > 0) durationMs / plain.size else 3000L
-    return plain.mapIndexed { i, text -> LyricLine(i * step, text) }
+    return plain.map { LyricLine(-1L, it) }
+}
+
+/**
+ * 2.9: how far the synced lyrics have to move to line up with the actual
+ * audio. A track that opens with an instrumental intro is longer than the
+ * lyric sheet assumes, so the last line lands well before the track ends;
+ * the gap past a normal song tail is the intro length. An LRCLIB offset, when
+ * the service gives one, wins.
+ */
+internal fun computeLyricShift(lines: List<LyricLine>, durationMs: Long, lrcOffsetMs: Long = 0L): Long {
+    val timed = lines.filter { it.timeMs >= 0L }
+    if (timed.isEmpty() || durationMs <= 0L) return 0L
+    if (lrcOffsetMs != 0L) return lrcOffsetMs
+    val last = timed.last().timeMs
+    val tail = (durationMs * 0.05).toLong().coerceIn(2500L, 12000L)
+    val gap = durationMs - last
+    return if (gap > tail + 6000L) gap - tail else 0L
+}
+
+internal fun lyricOffsetFor(prefs: SharedPreferences, url: String?): Long {
+    if (url.isNullOrBlank()) return 0L
+    return try {
+        val raw = prefs.getString("lyric_offsets", null) ?: return 0L
+        JSONObject(raw).optLong(url, 0L)
+    } catch (_: Exception) {
+        0L
+    }
+}
+
+internal fun saveLyricOffset(prefs: SharedPreferences, url: String?, ms: Long) {
+    if (url.isNullOrBlank()) return
+    try {
+        val raw = prefs.getString("lyric_offsets", null)
+        val root = try {
+            if (raw.isNullOrBlank()) JSONObject() else JSONObject(raw)
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        if (ms == 0L) root.remove(url) else root.put(url, ms)
+        prefs.edit().putString("lyric_offsets", root.toString()).apply()
+    } catch (_: Exception) {
+    }
+}
+
+private fun signedSeconds(ms: Long): String {
+    val sign = if (ms >= 0) "+" else "-"
+    val a = kotlin.math.abs(ms)
+    return String.format(java.util.Locale.US, "%s%d.%d", sign, a / 1000L, (a % 1000L) / 100L)
 }
 
 @Composable
@@ -130,6 +184,9 @@ fun NowPlayingSheet(onClose: () -> Unit) {
     var scrubWidth by remember { mutableStateOf(1) }
     var showLyrics by remember { mutableStateOf(false) }
     var lyrics by remember { mutableStateOf<String?>(null) }
+    var lyricsSynced by remember { mutableStateOf(false) }
+    var lyricHitOffset by remember { mutableStateOf(0L) }
+    var lyricOffset by remember(track?.url) { mutableStateOf(lyricOffsetFor(prefs, track?.url)) }
     var lyricsLoading by remember { mutableStateOf(false) }
     var lyricsError by remember { mutableStateOf<String?>(null) }
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
@@ -174,12 +231,21 @@ fun NowPlayingSheet(onClose: () -> Unit) {
         lyricsLoading = true
         lyricsError = null
         lyrics = null
+        lyricsSynced = false
+        lyricHitOffset = 0L
         scope.launch {
             try {
                 val pair = lyricsArtistTitle(
                     SongResult(url = t.url, title = t.title, uploader = t.artist, duration = 0)
                 )
-                lyrics = withContext(Dispatchers.IO) { fetchLyrics(pair.first, pair.second) }
+                val hit = withContext(Dispatchers.IO) { fetchLyricsHit(pair.first, pair.second) }
+                if (hit == null) {
+                    lyricsError = "No lyrics found for this song"
+                } else {
+                    lyrics = hit.text
+                    lyricsSynced = hit.synced
+                    lyricHitOffset = hit.offsetMs
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -326,18 +392,29 @@ fun NowPlayingSheet(onClose: () -> Unit) {
                     .onSizeChanged { scrubWidth = it.width.coerceAtLeast(1) }
                     .semantics { contentDescription = "Scrubber" }
                     .pointerInput(duration) {
+                        detectTapGestures(
+                            onTap = { offset ->
+                                val target = ((offset.x / scrubWidth) * duration).toLong().coerceIn(0L, duration)
+                                dragging = false
+                                dragPos = target
+                                PlayerHub.seekTo(target)
+                            }
+                        )
+                    }
+                    .pointerInput(duration) {
                         detectDragGestures(
                             onDragStart = { offset ->
                                 dragging = true
                                 dragPos = ((offset.x / scrubWidth) * duration).toLong().coerceIn(0L, duration)
-                                PlayerHub.seekTo(dragPos)
                             },
                             onDrag = { change, _ ->
                                 change.consume()
                                 dragPos = ((change.position.x / scrubWidth) * duration).toLong().coerceIn(0L, duration)
+                            },
+                            onDragEnd = {
+                                dragging = false
                                 PlayerHub.seekTo(dragPos)
                             },
-                            onDragEnd = { dragging = false },
                             onDragCancel = { dragging = false }
                         )
                     }
@@ -563,7 +640,7 @@ fun NowPlayingSheet(onClose: () -> Unit) {
                 }
             }
 
-            // Lyrics with synced highlight
+            // Lyrics with synced highlight, auto-aligned to the track length
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedButton(onClick = {
                     showLyrics = !showLyrics
@@ -573,6 +650,44 @@ fun NowPlayingSheet(onClose: () -> Unit) {
                 }
             }
             if (showLyrics) {
+                // 2.9: manual lyric offset, +/- 0.5s at a time, saved per track
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(onClick = {
+                        val next = (lyricOffset - 500L).coerceIn(-30000L, 30000L)
+                        lyricOffset = next
+                        saveLyricOffset(prefs, track?.url, next)
+                    }) {
+                        Text("Lyric -0.5s")
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    OutlinedButton(onClick = {
+                        val next = (lyricOffset + 500L).coerceIn(-30000L, 30000L)
+                        lyricOffset = next
+                        saveLyricOffset(prefs, track?.url, next)
+                    }) {
+                        Text("Lyric +0.5s")
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "Lyric offset ${signedSeconds(lyricOffset)}s",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (lyricOffset != 0L) {
+                        Spacer(Modifier.width(6.dp))
+                        TextButton(onClick = {
+                            lyricOffset = 0L
+                            saveLyricOffset(prefs, track?.url, 0L)
+                        }) {
+                            Text("Reset offset")
+                        }
+                    }
+                }
                 when {
                     lyricsLoading -> Text(
                         "Looking up lyrics…",
@@ -590,15 +705,30 @@ fun NowPlayingSheet(onClose: () -> Unit) {
                         }
                     }
                     lyrics != null -> {
-                        val lines = remember(lyrics, duration) {
-                            parseTimedLyrics(lyrics.orEmpty(), duration)
+                        val lines = remember(lyrics) {
+                            parseTimedLyrics(lyrics.orEmpty())
                         }
-                        val currentIndex = remember(lines, pos) {
-                            if (lines.isEmpty()) -1
-                            else lines.indexOfLast { it.timeMs <= pos }.coerceAtLeast(0)
+                        val timedLyrics = lines.isNotEmpty() && lines.first().timeMs >= 0L
+                        val autoShift = remember(lines, duration, lyricHitOffset) {
+                            computeLyricShift(lines, duration, lyricHitOffset)
                         }
-                        LaunchedEffect(currentIndex) {
-                            if (currentIndex >= 0) {
+                        if (timedLyrics && autoShift != 0L) {
+                            Text(
+                                "Auto-aligned ${signedSeconds(autoShift)}s to the track",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        val totalShift = autoShift + lyricOffset
+                        val shifted = remember(lines, totalShift) {
+                            lines.map { if (it.timeMs >= 0L) it.copy(timeMs = (it.timeMs + totalShift).coerceAtLeast(0L)) else it }
+                        }
+                        val currentIndex = remember(shifted, pos, timedLyrics) {
+                            if (!timedLyrics || shifted.isEmpty()) -1
+                            else shifted.indexOfLast { it.timeMs <= pos }.coerceAtLeast(0)
+                        }
+                        LaunchedEffect(currentIndex, timedLyrics) {
+                            if (timedLyrics && currentIndex >= 0) {
                                 try {
                                     listState.animateScrollToItem((currentIndex - 2).coerceAtLeast(0))
                                 } catch (_: Exception) {
@@ -611,8 +741,8 @@ fun NowPlayingSheet(onClose: () -> Unit) {
                                 .fillMaxWidth()
                                 .height(210.dp)
                         ) {
-                            itemsIndexed(lines) { index, line ->
-                                val activeLine = index == currentIndex
+                            itemsIndexed(shifted) { index, line ->
+                                val activeLine = timedLyrics && index == currentIndex
                                 Text(
                                     line.text,
                                     style = MaterialTheme.typography.bodyMedium,

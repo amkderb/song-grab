@@ -113,6 +113,10 @@ object PlayerHub {
     private var onDoneCb: (() -> Unit)? = null
     private var onErrorCb: ((String) -> Unit)? = null
     private var pendingSeekMs = -1L
+    private var seeking = false
+    private var seekTargetMs = -1L
+    private var seekStartedAt = 0L
+    private var resumeRestoreAllowed = false
     private var lastSavedPos = -1L
     private var lastTick = 0L
     private var tickerRunning = false
@@ -144,12 +148,16 @@ object PlayerHub {
                             val target = pendingSeekMs
                             pendingSeekMs = -1L
                             if (target in 1 until durationMs.coerceAtLeast(1)) {
+                                beginSeek(target)
                                 try {
                                     m.seekTo(target)
                                 } catch (_: Exception) {
                                 }
                             }
-                        } else if (positionMs == 0L) {
+                        } else if (resumeRestoreAllowed && !seeking && positionMs == 0L) {
+                            // 2.9: only restore the saved spot once per track, and never after
+                            // the user deliberately sought (e.g. back to 0).
+                            resumeRestoreAllowed = false
                             restoreResumePosition()
                         }
                     }
@@ -176,6 +184,8 @@ object PlayerHub {
                 abEndMs = -1L
                 bookmarks = loadBookmarks(t.url)
                 positionMs = 0L
+                seeking = false
+                resumeRestoreAllowed = true
                 pendingSeekMs = resumePositionFor(t.url)
                 val d = m.duration
                 if (d != C.TIME_UNSET && d > 0) durationMs = d
@@ -195,14 +205,39 @@ object PlayerHub {
             tickerRunning = false
             val m = exo ?: return
             try {
-                val pos = m.currentPosition.coerceAtLeast(0L)
-                positionMs = pos
-                val d = m.duration
-                if (d != C.TIME_UNSET && d > 0) durationMs = d
-                // A-B repeat loop
-                if (abStartMs >= 0 && abEndMs > abStartMs && pos >= abEndMs) {
-                    m.seekTo(abStartMs)
-                    positionMs = abStartMs
+                val now = System.currentTimeMillis()
+                if (seeking) {
+                    // 2.9: while a seek to 0 or anywhere is settling the old
+                    // position must not overwrite the spot we just jumped to.
+                    val cur = try {
+                        m.currentPosition
+                    } catch (_: Exception) {
+                        seekTargetMs
+                    }
+                    val matches = abs(cur - seekTargetMs) <= 1200L
+                    val elapsed = now - seekStartedAt
+                    val settled = elapsed > 1500L ||
+                        (elapsed > 150L && matches && m.playbackState != Player.STATE_BUFFERING)
+                    if (settled) {
+                        seeking = false
+                        val d = m.duration
+                        if (d != C.TIME_UNSET && d > 0) durationMs = d
+                        positionMs = if (matches) cur.coerceAtLeast(0L) else seekTargetMs.coerceAtLeast(0L)
+                    }
+                }
+                if (!seeking) {
+                    val pos = m.currentPosition.coerceAtLeast(0L)
+                    positionMs = pos
+                    val d = m.duration
+                    if (d != C.TIME_UNSET && d > 0) durationMs = d
+                    // A-B repeat loop
+                    if (abStartMs >= 0 && abEndMs > abStartMs && pos >= abEndMs) {
+                        seekTo(abStartMs)
+                    }
+                    level = currentLevel
+                    if (pos - lastSavedPos > 2500L) {
+                        saveResumePosition(pos)
+                    }
                 }
                 // Sleep timer with an optional fade over the last 15 seconds
                 if (sleepEndMs > 0L) {
@@ -219,10 +254,6 @@ object PlayerHub {
                     }
                 } else if (m.volume != 1f) {
                     m.volume = 1f
-                }
-                level = currentLevel
-                if (pos - lastSavedPos > 2500L) {
-                    saveResumePosition(pos)
                 }
             } catch (_: Exception) {
             }
@@ -355,9 +386,9 @@ object PlayerHub {
         val t = current ?: return
         val pos = resumePositionFor(t.url)
         if (pos > 0 && pos < durationMs - 3000L) {
+            beginSeek(pos)
             try {
                 m.seekTo(pos)
-                positionMs = pos
             } catch (_: Exception) {
             }
         }
@@ -493,6 +524,9 @@ object PlayerHub {
             positionMs = 0L
             durationMs = 0L
             lastSavedPos = -1L
+            seeking = false
+            seekTargetMs = -1L
+            resumeRestoreAllowed = true
             pendingSeekMs = resumePositionFor(track.url)
             restoreModes(m)
             m.setMediaItems(list.map { mediaItemFor(it) }, idx, 0L)
@@ -534,12 +568,35 @@ object PlayerHub {
         }
     }
 
+    private fun beginSeek(target: Long) {
+        seeking = true
+        seekTargetMs = target
+        seekStartedAt = System.currentTimeMillis()
+        pendingSeekMs = -1L
+        resumeRestoreAllowed = false
+        positionMs = target
+        lastSavedPos = -1L
+        startTicker()
+    }
+
     fun seekTo(ms: Long) {
         val m = exo ?: return
         try {
             val clamped = ms.coerceIn(0L, if (durationMs > 0) durationMs else Long.MAX_VALUE)
+            beginSeek(clamped)
             m.seekTo(clamped)
-            positionMs = clamped
+            // 2.9: seeking to the start forgets the old resume point, so leaving
+            // and reopening the track starts at 0 too instead of jumping back.
+            val t = current
+            val p = prefs()
+            if (t != null && p != null) {
+                lastSavedPos = clamped
+                try {
+                    if (clamped < 3000L) p.edit().remove(resumeKey(t.url)).apply()
+                    else p.edit().putLong(resumeKey(t.url), clamped).apply()
+                } catch (_: Exception) {
+                }
+            }
         } catch (_: Exception) {
         }
     }
@@ -563,8 +620,7 @@ object PlayerHub {
         val m = exo ?: return
         try {
             if (positionMs > 3000L) {
-                m.seekTo(0L)
-                positionMs = 0L
+                seekTo(0L)
             } else if (m.hasPreviousMediaItem()) {
                 m.seekToPreviousMediaItem()
                 m.playWhenReady = true
@@ -713,6 +769,9 @@ object PlayerHub {
         spectrum = List(16) { 0f }
         isPlaying = false
         isBuffering = false
+        seeking = false
+        seekTargetMs = -1L
+        resumeRestoreAllowed = false
         positionMs = 0L
         durationMs = 0L
         current = null
