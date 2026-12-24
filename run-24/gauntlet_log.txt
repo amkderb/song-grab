@@ -1,0 +1,128 @@
+[gauntlet] starting the Sonar Gauntlet
+[gauntlet] screenshot gauntlet/01_main_search.png
+[gauntlet] screen 720x1280, density scale 1.500
+[gauntlet] main texts: Sonar, Settings, Search, Browser, Library, Favorites, Search audio, or paste a lin, Search, Paste, PASTE LIST, Save to: Downloads/songgrab, Search:, Everything, Artist only, Filter:, All, Songs, Videos
+[gauntlet] screenshot gauntlet/02_main_search_after_prompt.png
+[gauntlet] tap text 'Browser' at (232, 149)
+[gauntlet] screenshot gauntlet/03_browser_tab.png
+[gauntlet] browser texts: Sonar, Settings, Search, Browser, Library, Favorites, Web page or media link, Scan, Paste and scan, Personal use only.
+[gauntlet] tap text 'Library' at (380, 149)
+[gauntlet] screenshot gauntlet/04_library_tab.png
+[gauntlet] library texts: Sonar, Settings, Search, Browser, Library, Favorites, Sort:, Newest, Largest, By source, 0 saved · 0 KB, Nothing saved yet. Downloads, Personal use only.
+[gauntlet] tap text 'Favorites' at (533, 149)
+[gauntlet] screenshot gauntlet/05_favorites_tab.png
+[gauntlet] favorites texts: Sonar, Settings, Search, Browser, Library, Favorites, Favorites are things you gra, Personal use only.
+[gauntlet] tap text 'Search' at (90, 149)
+[gauntlet] screenshot gauntlet/06_search_tab_back.png
+[gauntlet] tap search field at (231, 222)
+[gauntlet] tap green Search button at (622, 222)
+[gauntlet] screenshot gauntlet/07_search_loading.png
+[gauntlet] search_loading texts: Sonar, Settings, Search, Browser, Library, Favorites, quran, …, Paste, PASTE LIST, Save to: Downloads/songgrab, Search:, Everything, Artist only, Filter:, All, Songs, Videos
+[gauntlet] Searching N sources line seen while in flight: yes
+[gauntlet] search finished inside the 50 s wait: yes
+[gauntlet] screenshot gauntlet/08_search_results.png
+[gauntlet] results texts: Sonar, Settings, Search, Browser, Library, Favorites, quran, Search, Paste, PASTE LIST, Save to: Downloads/songgrab, Search:, Everything, Artist only, Filter:, All, Songs, Videos
+[gauntlet] tap first result Play at (79, 897)
+[gauntlet] screenshot gauntlet/09_preview_playing.png
+[gauntlet] preview texts: Sonar, Settings, Search, Browser, Library, Favorites, quran, Search, Paste, PASTE LIST, Save to: Downloads/songgrab, Search:, Everything, Artist only, Filter:, All, Songs, Videos
+[gauntlet] mini player is showing
+[gauntlet] screenshot gauntlet/10_preview_after_5s.png
+[gauntlet] tap mini player Open (try 1) at (550, 1079)
+[gauntlet] screenshot gauntlet/11_now_playing_screen.png
+[gauntlet] now_playing texts: Close, Now playing, Add bookmark, Nothing playing, Scrubber, 0:00, 0:00, Shuffle, Prev, -10s, Play, +10s, Next, Repeat, Set A, Set B, A-B repeat off, 1.0x
+[gauntlet] Now Playing opened from mini player: yes
+[gauntlet] tap Close Now Playing at (71, 72)
+[gauntlet] Now Playing closed with the Close button
+[gauntlet] tap Stop preview at (638, 1079)
+[gauntlet] tap Settings at (634, 87)
+[gauntlet] Settings page reached: yes
+[gauntlet] screenshot gauntlet/12_settings_top.png
+[gauntlet] settings texts: Back, Settings, Theme, Dark, Light, Follow phone, Accent colour, Custom colour, Font, Serif, Sans, Bold text, Use bold weights everywhere, High contrast, Stronger black and white bac, Compact list, Smaller rows for small scree, Auto play next preview
+[gauntlet] screenshot gauntlet/13_settings_mid.png
+[gauntlet] screenshot gauntlet/14_settings_lower.png
+[gauntlet] tap Manage sources at (132, 728)
+[gauntlet] screenshot gauntlet/15_addons.png
+[gauntlet] addons texts: Back, Add-ons, Pick where Sonar searches. Y, Test all sources, Each test runs a small searc, YouTube · Built in, Songs, videos, recitations, , Test, SoundCloud · Add-on, Tracks, remixes and mixes, Test, MediaCCC · Add-on, Talks and recordings from me, Test, Bandcamp · Add-on, Independent music and albums, Test, PeerTube · Add-on
+[gauntlet] tap Test all sources at (128, 231)
+[gauntlet] screenshot gauntlet/16_addons_test.png
+[gauntlet] addons_test texts: Back, Add-ons, Pick where Sonar searches. Y, Test all sources, Each test runs a small searc, YouTube · Built in, Songs, videos, recitations, , Test, OK · 3 results · 0.7 s, SoundCloud · Add-on, Tracks, remixes and mixes, Test, OK · 3 results · 0.8 s, MediaCCC · Add-on, Talks and recordings from me, Test, OK · 3 results · 1.3 s, Bandcamp · Add-on
+[gauntlet] screenshot gauntlet/17_addons_test_scroll_1.png
+[gauntlet] addons scroll 1 texts: Test, OK · 3 results · 0.8 s, MediaCCC · Add-on, Talks and recordings from media.ccc.de, Test, OK · 3 results · 1.3 s, Bandcamp · Add-on, Independent music and albums, Test, OK · 3 results · 1.0 s, PeerTube · Add-on, Videos and audio from the PeerTube serve, Test, OK · 3 results · 2.3 s, https://framatube.org, PeerTube server
+[gauntlet] screenshot gauntlet/18_addons_test_scroll_2.png
+[gauntlet] addons scroll 2 texts: Test, OK · 3 results · 3.6 s, Jamendo · Add-on, Creative Commons music (public search, c, Test, Failed · No Jamendo results · 0.3 s, Jamendo client id (optional), Optional: paste a free developer client , Audius · Add-on, Artist-uploaded music on the Audius netw, Test, OK · 3 results · 0.4 s, Dailymotion · Add-on, Videos and music uploads on Dailymotion, Test, OK · 3 results · 0.7 s
+[gauntlet] screenshot gauntlet/19_addons_test_scroll_3.png
+[gauntlet] addons scroll 3 texts: Dailymotion · Add-on, Videos and music uploads on Dailymotion, Test, OK · 3 results · 0.7 s, ccMixter · Add-on, Creative Commons remixes and instrumenta, Test, OK · 3 results · 0.5 s, Free Music Archive · Add-on, Curated Creative Commons music tracks, Test, Failed · No Free Music Archive results ·, Pixabay Music · Add-on, Royalty-free music tracks from Pixabay, Test, Failed · HTTP 403 · 0.1 s
+[gauntlet] addons scrolled to the end: yes
+[gauntlet] source tests seen: 13 (YouTube: OK · 3 results · 0.7 s; SoundCloud: OK · 3 results · 0.8 s; MediaCCC: OK · 3 results · 1.3 s; Bandcamp: OK · 3 results · 1.0 s; PeerTube: OK · 3 results · 2.3 s; Internet Archive: OK · 3 results · 3.6 s; Jamendo: Failed · No Jamendo results · 0.3 s; Audius: OK · 3 results · 0.4 s; Dailymotion: OK · 3 results · 0.7 s; ccMixter: OK · 3 results · 0.5 s; Free Music Archive: Failed · No Free Music Archive results · 0.4 s; Pixabay Music: Failed · HTTP 403 · 0.1 s; Vimeo: Failed · HTTP 403 · 0.1 s)
+[gauntlet] source tests missing for: none
+[gauntlet] tap text 'Back' at (68, 87)
+[gauntlet] tap Stats at (69, 1052)
+[gauntlet] screenshot gauntlet/20_stats.png
+[gauntlet] stats texts: Back, Stats & storage, Saved files, 0 files in history, 0 KB total size, Phone storage, 5595.3 MB free of 5939.6 MB, Cache, 0 KB temp download / cache u, Clear cache, Clear history
+[gauntlet] tap text 'Back' at (68, 87)
+[gauntlet] tap Debug at (180, 1052)
+[gauntlet] screenshot gauntlet/21_debug.png
+[gauntlet] debug texts: Back, Debug info, Version 2.9 (12), Build sha 47f06ab9c49a5618e8, Android 13 (API 33) · unknow, Last error, none, Settings and saved values, preview_history = [{"url":"h, Last crash, No crash report saved, Play test tone, Test download, Test batch cleanup, Test lyrics, Test lyric sync, Copy debug info, Mark error time
+[gauntlet] debug version 2.9: yes
+[gauntlet] tap Play test tone at (133, 657)
+[gauntlet] screenshot gauntlet/22_now_playing.png
+[gauntlet] now_playing texts: Close, Now playing, Add bookmark, Sonar test tone, Debug · 8 second tone, Scrubber, 0:04, 0:08, Shuffle, Prev, -10s, Pause, +10s, Next, Repeat, Set A, Set B, A-B repeat off
+[gauntlet] test tone opened Now Playing: yes
+[gauntlet] test tone error text: none
+[gauntlet] test tone playing: yes
+[gauntlet] not found on screen: ['Pause']
+[gauntlet] screenshot gauntlet/23_now_playing_paused.png
+[gauntlet] tap Play at (365, 711)
+[gauntlet] 2.9 seek to start: yes times=0:00,0:08
+[gauntlet] 2.9 still playing after seek: no
+[gauntlet] screenshot gauntlet/24_now_playing_seek_zero.png
+[gauntlet] 2.9 seek to start held: yes times=0:00,0:08
+[gauntlet] tap text '+10s' at (463, 711)
+[gauntlet] screenshot gauntlet/25_now_playing_after_skip.png
+[gauntlet] tap Set A at (70, 801)
+[gauntlet] tap text 'Set B' at (161, 801)
+[gauntlet] screenshot gauntlet/26_now_playing_ab.png
+[gauntlet] tap Add bookmark at (596, 72)
+[gauntlet] screenshot gauntlet/27_now_playing_bookmark.png
+[gauntlet] tap text 'Repeat' at (652, 711)
+[gauntlet] tap text 'Shuffle' at (80, 711)
+[gauntlet] screenshot gauntlet/28_now_playing_modes.png
+[gauntlet] tap Lyrics at (93, 1023)
+[gauntlet] screenshot gauntlet/29_now_playing_lyrics.png
+[gauntlet] now_playing_lyrics texts: Close, Now playing, Add bookmark, Sonar test tone, Debug · 8 second tone, Scrubber, 0:07, 0:08, Shuffle on, Prev, -10s, Play, +10s, Next, Repeat all, Set A, Set B, Clear A-B
+[gauntlet] 2.9 lyric offset controls: yes
+[gauntlet] tap Lyric +0.5s at (308, 1095)
+[gauntlet] 2.9 lyric offset +0.5s: yes
+[gauntlet] screenshot gauntlet/30_now_playing_lyrics_offset.png
+[gauntlet] tap Close Now Playing at (71, 72)
+[gauntlet] Now Playing closed with the Close button
+[gauntlet] tap Test download at (139, 747)
+[gauntlet] screenshot gauntlet/31_test_download_running.png
+[gauntlet] 2.7 running notification: yes
+[gauntlet] 2.7 completion notification: yes
+[gauntlet] screenshot gauntlet/32_test_download_done.png
+[gauntlet] tap Test batch cleanup at (162, 837)
+[gauntlet] 2.8 batch cleanup: batch cleanup: 4 lines · Heseeny / El Hob Gany / Habibi Leh / Ma Tegi A'adi Aleiki
+[gauntlet] screenshot gauntlet/33_debug_batch_cleanup.png
+[gauntlet] tap Test lyrics at (404, 837)
+[gauntlet] 2.8 lyrics test: lyrics ok: 4050 chars
+[gauntlet] screenshot gauntlet/34_debug_lyrics_test.png
+[gauntlet] tap Test lyric sync at (136, 927)
+[gauntlet] 2.9 lyric sync test: lyric sync: ok shift 19500 ms · 3 lines
+[gauntlet] screenshot gauntlet/35_debug_lyric_sync.png
+[gauntlet] tap text 'Back' at (68, 87)
+[gauntlet] tap About at (297, 1052)
+[gauntlet] screenshot gauntlet/36_about.png
+[gauntlet] about texts: Back, About Sonar, Sonar, Version 2.9 · build 47f06ab9, A personal downloader for an, Notes, Personal use only. Spotify l
+[gauntlet] tap text 'Back' at (68, 87)
+[gauntlet] tap Testing at (82, 1136)
+[gauntlet] screenshot gauntlet/37_testing_scene_start.png
+[gauntlet] screenshot gauntlet/38_testing_scene_rules.png
+[gauntlet] testing texts: Back
+[gauntlet] tap text 'Back' at (50, 78)
+[gauntlet] screenshot gauntlet/39_after_testing.png
+[gauntlet] tap text 'Back' at (68, 87)
+[gauntlet] screenshot gauntlet/40_main_final.png
+[gauntlet] share-sheet link reached the search field: yes
+[gauntlet] screenshot gauntlet/41_shared_link.png
+[gauntlet] app pid at end: 2476
