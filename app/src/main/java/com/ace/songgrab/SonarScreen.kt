@@ -14,6 +14,8 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -281,6 +283,39 @@ fun SonarScreen(
         }
     }
     val favorites = remember(history) { favoriteEntries(history) }
+
+    // 2.7: confetti when the whole queue / batch finishes, and the floating download ring.
+    var confettiKey by remember { mutableStateOf(0) }
+    var wasBusy by remember { mutableStateOf(false) }
+    val anyBusyNow = queue.any {
+        it.status == QueueStatus.QUEUED || it.status == QueueStatus.DOWNLOADING
+    } || BatchJobs.running
+    LaunchedEffect(anyBusyNow) {
+        if (wasBusy && !anyBusyNow) {
+            val anyDone = queue.any { it.status == QueueStatus.DONE } ||
+                BatchJobs.lines.any { it.status == BatchStatus.DONE }
+            if (anyDone) confettiKey++
+        }
+        wasBusy = anyBusyNow
+    }
+    val qActiveEntry = queue.firstOrNull { it.status == QueueStatus.DOWNLOADING }
+        ?: queue.firstOrNull { it.status == QueueStatus.QUEUED || it.status == QueueStatus.PAUSED }
+    val qTotalVisible = queue.count { it.status != QueueStatus.CANCELLED }
+    val qDoneVisible = queue.count { it.status == QueueStatus.DONE }
+    val batchBusy = BatchJobs.running || BatchJobs.lines.any {
+        it.status == BatchStatus.WAITING ||
+            it.status == BatchStatus.SEARCHING ||
+            it.status == BatchStatus.DOWNLOADING
+    }
+    val fabActive = qActiveEntry != null || batchBusy
+    val fabProgress: Float? = when {
+        batchBusy -> BatchJobs.overallProgress()
+        qActiveEntry != null && qActiveEntry.status == QueueStatus.DOWNLOADING ->
+            ((qDoneVisible + qActiveEntry.progress) / qTotalVisible.coerceAtLeast(1)).coerceIn(0f, 1f)
+        qTotalVisible > 0 && qDoneVisible > 0 -> qDoneVisible.toFloat() / qTotalVisible
+        else -> null
+    }
+    val fabPaused = !batchBusy && qActiveEntry?.status == QueueStatus.PAUSED
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -1073,6 +1108,19 @@ fun SonarScreen(
     ) {
         DownloadOverlay(origin = overlayOrigin, onClose = { overlayOpen = false })
     }
+    DownloadPulseFab(
+        active = fabActive,
+        progress = fabProgress,
+        paused = fabPaused,
+        onClick = {
+            overlayOrigin = null
+            overlayOpen = true
+        },
+        modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .padding(end = 16.dp, bottom = 64.dp)
+    )
+    BatchConfetti(trigger = confettiKey)
     }
 
     choiceItem?.let { item ->
@@ -1376,6 +1424,34 @@ private fun QueueHeader(
                 ) {
                     Text("Resume all", style = MaterialTheme.typography.labelSmall)
                 }
+            }
+        }
+        val qTotal = queue.count { it.status != QueueStatus.CANCELLED }
+        val qDone = queue.count { it.status == QueueStatus.DONE }
+        val qCurrent = queue.firstOrNull { it.status == QueueStatus.DOWNLOADING }
+        val anyActive = queue.any {
+            it.status == QueueStatus.DOWNLOADING || it.status == QueueStatus.QUEUED || it.status == QueueStatus.PAUSED
+        }
+        if (anyActive && qTotal > 0) {
+            val overall = if (qCurrent != null) {
+                ((qDone + qCurrent.progress) / qTotal).coerceIn(0f, 1f)
+            } else {
+                qDone.toFloat() / qTotal
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "Downloading ${(qDone + 1).coerceAtMost(qTotal)} of $qTotal",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Spacer(Modifier.width(8.dp))
+                GlowProgressBar(
+                    progress = if (overall > 0f) overall else null,
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
         Row(
@@ -1709,17 +1785,44 @@ private fun QueueRow(
     state: QueueRowState,
     actions: QueueRowActions
 ) {
+    val shake = remember(entry.key) { Animatable(0f) }
+    var failedSeen by remember(entry.key) { mutableStateOf(false) }
+    LaunchedEffect(entry.status) {
+        if (entry.status == QueueStatus.FAILED && !failedSeen) {
+            failedSeen = true
+            repeat(3) {
+                shake.animateTo(16f, tween(55))
+                shake.animateTo(-16f, tween(55))
+            }
+            shake.animateTo(0f, tween(55))
+        } else if (entry.status != QueueStatus.FAILED) {
+            failedSeen = false
+        }
+    }
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer { translationX = shake.value }
+            .animateContentSize(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioLowBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            ),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(modifier = Modifier.padding(if (state.compact) 6.dp else 10.dp)) {
-            Text(
-                entry.customName?.takeIf { it.isNotBlank() } ?: entry.song.title,
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = if (state.compact) 1 else 2,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                StatusTick(status = entry.status)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    entry.customName?.takeIf { it.isNotBlank() } ?: entry.song.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = if (state.compact) 1 else 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
             val meta = listOfNotNull(
                 if (entry.mode == DownloadMode.VIDEO) "Video" else "Audio",
                 entry.song.source.takeIf { it.isNotBlank() },
@@ -1738,10 +1841,18 @@ private fun QueueRow(
             if (entry.status == QueueStatus.DOWNLOADING) {
                 Spacer(Modifier.height(4.dp))
                 val p = entry.progress
-                GlowProgressBar(
-                    progress = if (p > 0f) p else null,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    GlowProgressBar(
+                        progress = if (p > 0f) p else null,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "${(p * 100).toInt().coerceIn(0, 100)}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
                 Spacer(Modifier.height(4.dp))
             } else {
                 Spacer(Modifier.height(4.dp))

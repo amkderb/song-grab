@@ -249,9 +249,11 @@ object DownloadHub {
                 val obj = arr.optJSONObject(i) ?: continue
                 val entry = entryFromJson(obj)
                 val fixed = when (entry.status) {
+                    // 2.7: a queue that was mid-download when the process died is picked back up
+                    // automatically instead of waiting for a tap.
                     QueueStatus.DOWNLOADING -> entry.copy(
-                        status = QueueStatus.PAUSED,
-                        message = "Interrupted. Tap Resume."
+                        status = QueueStatus.QUEUED,
+                        message = "Resuming after restart…"
                     )
                     QueueStatus.QUEUED -> entry.copy(message = "Queued")
                     else -> entry

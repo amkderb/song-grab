@@ -140,6 +140,38 @@ fun DebugScreen(onBack: () -> Unit, onOpenPlayer: () -> Unit = {}) {
             Text("Play test tone")
         }
         Spacer(Modifier.height(12.dp))
+        OutlinedButton(onClick = {
+            try {
+                DownloadHub.bind(context)
+                DownloadHub.enqueueMany(
+                    context,
+                    listOf(
+                        SongResult(
+                            url = "sonar-test://one",
+                            title = "Sonar test tone 1",
+                            uploader = "Debug",
+                            duration = 8,
+                            direct = true,
+                            source = "Debug"
+                        ),
+                        SongResult(
+                            url = "sonar-test://two",
+                            title = "Sonar test tone 2",
+                            uploader = "Debug",
+                            duration = 8,
+                            direct = true,
+                            source = "Debug"
+                        )
+                    ),
+                    DownloadMode.AUDIO
+                )
+            } catch (e: Exception) {
+                recordLastError(context, "test download failed: ${e.message}")
+            }
+        }) {
+            Text("Test download")
+        }
+        Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { clipboard.setText(AnnotatedString(report)) }) {
                 Text("Copy debug info")

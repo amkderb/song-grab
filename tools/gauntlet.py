@@ -571,6 +571,8 @@ def run():
             if shot == "debug":
                 # The Debug screen carries a self-made 8 second test tone, so
                 # the Gauntlet can drive the player without any network.
+                dn = dump_nodes() or []
+                log("debug version 2.7: " + ("yes" if any("2.7" in (n["text"] or "") for n in dn) else "no"))
                 tone = scroll_to_text(["Play test tone"], tries=4)
                 if tone:
                     tap_xy(tone["cx"], tone["cy"], "Play test tone")
@@ -626,6 +628,26 @@ def run():
                     time.sleep(1.2)
                 else:
                     log("Play test tone not found on Debug screen")
+                td = scroll_to_text(["Test download"], tries=8)
+                if td:
+                    tap_xy(td["cx"], td["cy"], "Test download")
+                    time.sleep(2.0)
+                    screenshot("test_download_running")
+                    nd1 = sh("dumpsys notification --noredact | grep -E 'Downloading|test tone' | head -10")
+                    log("2.7 running notification: " + ("yes" if "Downloading" in nd1 else "no"))
+                    deadline = time.time() + 60
+                    done_seen = False
+                    while time.time() < deadline:
+                        nd2 = sh("dumpsys notification --noredact | grep -E 'Downloads complete|Downloads finished' | head -5")
+                        if "Downloads" in nd2:
+                            done_seen = True
+                            break
+                        time.sleep(2.0)
+                    log("2.7 completion notification: " + ("yes" if done_seen else "no"))
+                    screenshot("test_download_done")
+                    time.sleep(1.0)
+                else:
+                    log("Test download button not found on Debug screen")
             tap_text(["Back"], timeout=5)
             time.sleep(1.5)
         else:

@@ -10,6 +10,8 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -44,6 +47,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -121,7 +125,7 @@ data class BatchLine(
     val lyricsState: String? = null
 )
 
-private fun markBatchDone(prefs: android.content.SharedPreferences, line: String) {
+internal fun markBatchDone(prefs: android.content.SharedPreferences, line: String) {
     val set = prefs.getStringSet("batch_done_lines", emptySet())?.toMutableSet() ?: mutableSetOf()
     set.add(line.lowercase())
     prefs.edit().putStringSet("batch_done_lines", set).apply()
@@ -218,120 +222,26 @@ fun BatchDownloadScreen(
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("songgrab", Context.MODE_PRIVATE) }
-    val scope = rememberCoroutineScope()
-    val lines = remember { mutableStateListOf<BatchLine>() }
-    var listText by remember { mutableStateOf(parseBatchLines(initialList).joinToString("\n")) }
-    var running by remember { mutableStateOf(false) }
-    var statusMsg by remember { mutableStateOf<String?>(null) }
-    var job by remember { mutableStateOf<Job?>(null) }
+    val lines = BatchJobs.lines
+    val running = BatchJobs.running
+    var listText by remember {
+        mutableStateOf(
+            if (BatchJobs.listText.isNotBlank()) BatchJobs.listText else initialList.trim()
+        )
+    }
     var startedOnce by remember { mutableStateOf(false) }
 
-    fun updateLine(index: Int, change: (BatchLine) -> BatchLine) {
-        if (index in lines.indices) lines[index] = change(lines[index])
-    }
-
     fun start() {
-        if (running) return
-        val parsed = parseBatchLines(listText)
-        if (parsed.isEmpty()) {
-            statusMsg = "One song per line: Artist - Title"
+        val text = if (running) BatchJobs.listText else listText
+        if (parseBatchLines(text).isEmpty()) {
+            BatchJobs.statusMsg = "One song per line: Artist - Title"
             return
         }
-        val doneSet = prefs.getStringSet("batch_done_lines", emptySet())?.toSet() ?: emptySet()
-        lines.clear()
-        for (raw in parsed) {
-            if (raw.lowercase() in doneSet) {
-                lines.add(BatchLine(raw, BatchStatus.DONE, note = "done before"))
-            } else {
-                lines.add(BatchLine(raw))
-            }
-        }
-        running = true
-        statusMsg = null
-        val enabled = loadEnabledSources(prefs)
-        job = scope.launch {
-            val indices = lines.indices.filter { lines[it].status == BatchStatus.WAITING }
-            val cursor = AtomicInteger(0)
-            val workerCount = minOf(4, indices.size.coerceAtLeast(1))
-            val workers = List(workerCount) {
-                launch {
-                    while (running) {
-                        val pos = cursor.getAndIncrement()
-                        if (pos >= indices.size) break
-                        val idx = indices[pos]
-                        val rawLine = lines.getOrNull(idx)?.line ?: continue
-                        updateLine(idx) { it.copy(status = BatchStatus.SEARCHING, note = "searching…") }
-                        val best = try {
-                            findBestBatchSong(context, rawLine, enabled)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            null
-                        }
-                        if (!running) break
-                        if (best == null) {
-                            updateLine(idx) { it.copy(status = BatchStatus.FAILED, note = "no match") }
-                            continue
-                        }
-                        updateLine(idx) {
-                            it.copy(status = BatchStatus.DOWNLOADING, note = best.title, songTitle = best.title, progress = 0f)
-                        }
-                        val entry = QueueEntry(key = DownloadHub.entryKey(best, DownloadMode.AUDIO), song = best, mode = DownloadMode.AUDIO)
-                        val control = DownloadControl()
-                        try {
-                            val saved = withContext(Dispatchers.IO) {
-                                downloadItem(context, entry, folderUri, null, control) { pct, msg ->
-                                    withContext(Dispatchers.Main) {
-                                        updateLine(idx) {
-                                            it.copy(progress = pct.coerceIn(0f, 1f), note = msg ?: best.title)
-                                        }
-                                    }
-                                }
-                            }
-                            DownloadHub.finish(context, entry, saved)
-                            markBatchDone(prefs, rawLine)
-                            val full = saved.size >= 80_000
-                            updateLine(idx) {
-                                it.copy(
-                                    status = BatchStatus.DONE,
-                                    progress = 1f,
-                                    note = if (full) "saved · ${formatByteSize(saved.size)}" else "saved but small (${formatByteSize(saved.size)})",
-                                    lyricsState = "finding lyrics…"
-                                )
-                            }
-                            launch {
-                                val lyricNote = try {
-                                    lyricsForDownloaded(context, folderUri, best, saved.name)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    "no lyrics found"
-                                }
-                                updateLine(idx) { it.copy(lyricsState = lyricNote) }
-                            }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            updateLine(idx) {
-                                it.copy(status = BatchStatus.FAILED, note = "failed: ${e.message ?: e.javaClass.simpleName}")
-                            }
-                        }
-                    }
-                }
-            }
-            workers.joinAll()
-            running = false
-        }
+        BatchJobs.start(context, text, folderUri)
     }
 
     fun stop() {
-        running = false
-        job?.cancel()
-        for (i in lines.indices) {
-            val st = lines[i].status
-            if (st == BatchStatus.DONE || st == BatchStatus.FAILED) continue
-            lines[i] = lines[i].copy(status = BatchStatus.SKIPPED, note = "stopped")
-        }
+        BatchJobs.stop(context)
     }
 
     fun copyLink() {
@@ -349,7 +259,11 @@ fun BatchDownloadScreen(
     LaunchedEffect(Unit) {
         if (!startedOnce) {
             startedOnce = true
-            if (parseBatchLines(listText).isNotEmpty()) start()
+            if (BatchJobs.running) {
+                listText = BatchJobs.listText
+            } else if (parseBatchLines(listText).isNotEmpty()) {
+                start()
+            }
         }
     }
 
@@ -406,6 +320,7 @@ fun BatchDownloadScreen(
                     for (i in lines.indices) {
                         if (lines[i].status == BatchStatus.DONE) lines[i] = BatchLine(lines[i].line)
                     }
+                    BatchJobs.persist(force = true)
                 }) { Text("CLEAR DONE") }
             }
         }
@@ -416,17 +331,30 @@ fun BatchDownloadScreen(
         }
         val summary = buildString {
             append("$doneN done · $failN failed · $activeN left")
-            if (running) append(" · 4 at a time")
+            if (running) append(" · 4 at a time · keeps going in the background")
         }
         Text(
             summary,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        statusMsg?.let { msg ->
+        BatchJobs.statusMsg?.let { msg ->
             Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
         Spacer(Modifier.height(6.dp))
+        if (running) {
+            val overall = BatchJobs.overallProgress()
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Batch ${(overall * 100).toInt()}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Spacer(Modifier.width(8.dp))
+                GlowProgressBar(progress = if (overall > 0f) overall else null, modifier = Modifier.weight(1f))
+            }
+            Spacer(Modifier.height(6.dp))
+        }
         LazyColumn(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -440,12 +368,24 @@ fun BatchDownloadScreen(
 
 @Composable
 private fun BatchRow(line: BatchLine) {
+    val smoothProgress by animateFloatAsState(
+        targetValue = line.progress.coerceIn(0f, 1f),
+        animationSpec = androidx.compose.animation.core.tween(durationMillis = 320),
+        label = "batchProgress"
+    )
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(animationSpec = androidx.compose.animation.core.spring(
+                dampingRatio = androidx.compose.animation.core.Spring.DampingRatioLowBouncy,
+                stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
+            )),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(modifier = Modifier.padding(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                BatchStatusMark(line.status)
+                Spacer(Modifier.width(8.dp))
                 Text(
                     line.line,
                     style = MaterialTheme.typography.bodyMedium,
@@ -491,11 +431,95 @@ private fun BatchRow(line: BatchLine) {
             }
             if (line.status == BatchStatus.DOWNLOADING) {
                 Spacer(Modifier.height(4.dp))
-                LinearProgressIndicator(
-                    progress = { line.progress.coerceIn(0f, 1f) },
+                GlowProgressBar(
+                    progress = if (line.progress > 0f) smoothProgress else null,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun BatchStatusMark(status: BatchStatus) {
+    val accent = MaterialTheme.colorScheme.primary
+    val error = MaterialTheme.colorScheme.error
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val scale by animateFloatAsState(
+        targetValue = when (status) {
+            BatchStatus.DONE -> 1f
+            BatchStatus.FAILED -> 0.92f
+            else -> 0.86f
+        },
+        animationSpec = androidx.compose.animation.core.spring(
+            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
+            stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
+        ),
+        label = "batchMarkScale"
+    )
+    androidx.compose.foundation.Canvas(
+        modifier = Modifier
+            .size(18.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+    ) {
+        val color = when (status) {
+            BatchStatus.DONE -> accent
+            BatchStatus.FAILED -> error
+            BatchStatus.DOWNLOADING, BatchStatus.SEARCHING -> accent
+            else -> muted
+        }
+        val c = size.minDimension / 2f
+        drawCircle(color = color.copy(alpha = if (status == BatchStatus.DONE) 0.24f else 0.14f), radius = c)
+        when (status) {
+            BatchStatus.DONE -> {
+                val w = 2.2.dp.toPx()
+                drawLine(
+                    color = color,
+                    start = androidx.compose.ui.geometry.Offset(size.width * 0.26f, size.height * 0.53f),
+                    end = androidx.compose.ui.geometry.Offset(size.width * 0.44f, size.height * 0.71f),
+                    strokeWidth = w,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round
+                )
+                drawLine(
+                    color = color,
+                    start = androidx.compose.ui.geometry.Offset(size.width * 0.44f, size.height * 0.71f),
+                    end = androidx.compose.ui.geometry.Offset(size.width * 0.76f, size.height * 0.31f),
+                    strokeWidth = w,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round
+                )
+            }
+            BatchStatus.FAILED, BatchStatus.SKIPPED -> {
+                val w = 2.2.dp.toPx()
+                drawLine(
+                    color = color,
+                    start = androidx.compose.ui.geometry.Offset(size.width * 0.30f, size.height * 0.30f),
+                    end = androidx.compose.ui.geometry.Offset(size.width * 0.70f, size.height * 0.70f),
+                    strokeWidth = w,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round
+                )
+                drawLine(
+                    color = color,
+                    start = androidx.compose.ui.geometry.Offset(size.width * 0.70f, size.height * 0.30f),
+                    end = androidx.compose.ui.geometry.Offset(size.width * 0.30f, size.height * 0.70f),
+                    strokeWidth = w,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round
+                )
+            }
+            BatchStatus.DOWNLOADING, BatchStatus.SEARCHING -> {
+                drawArc(
+                    color = color,
+                    startAngle = 0f,
+                    sweepAngle = 250f,
+                    useCenter = false,
+                    topLeft = androidx.compose.ui.geometry.Offset(c * 0.55f, c * 0.55f),
+                    size = androidx.compose.ui.geometry.Size(c * 0.9f, c * 0.9f),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx())
+                )
+            }
+            else -> drawCircle(color = color, radius = c * 0.3f)
         }
     }
 }
