@@ -1,3 +1,4 @@
+# apply sonar 2.7
 name: Apply Sonar 2.7
 
 on:
