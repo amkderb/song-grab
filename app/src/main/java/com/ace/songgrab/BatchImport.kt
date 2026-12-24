@@ -12,6 +12,7 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -63,15 +65,56 @@ import java.io.File
 import java.net.URLEncoder
 import java.util.concurrent.atomic.AtomicInteger
 
-/** A batch list: one search per line ("Artist - Title"); blank lines dropped, duplicates removed. */
+/** Lines that are captions or instructions, not songs (e.g. "TUL8TE - the popular ones (copy the list ...):"). */
+private fun looksLikeBatchHeader(line: String): Boolean {
+    val lower = line.lowercase()
+    val headerHints = listOf(
+        "copy the list", "paste list", "paste the list", "paste into", "into sonar",
+        "batch download", "paste here", "here's the list", "here is the list",
+        "full list", "tracklist", "playlist:"
+    )
+    if (headerHints.any { lower.contains(it) }) return true
+    if ((lower.contains("→") || lower.contains("->")) && lower.contains("sonar")) return true
+    val words = line.split(Regex("\\s+")).filter { it.isNotBlank() }
+    if (line.endsWith(":") || line.endsWith("：")) return true
+    if (line.contains(":") && words.size >= 6) return true
+    if (line.contains(":") && (lower.contains("copy") || lower.contains("search") || lower.contains("paste"))) return true
+    if (words.size > 12) return true
+    if (line.endsWith(".") && words.size >= 5 &&
+        !Regex("(?i)(feat|ft|vs|vol|no|mr|dr|st)\\.$").containsMatchIn(line)
+    ) return true
+    if (line.length > 90 && !line.contains(" - ") && !line.contains(" – ") && !line.contains(" — ")) return true
+    if (Regex("^\\(.*\\)$").matches(line)) return true
+    if (lower.startsWith("note:") || lower.startsWith("tip:") || lower.startsWith("how to")) return true
+    return false
+}
+
+private fun stripBatchBullet(raw: String): String {
+    var s = raw.trim()
+    s = s.replace(Regex("^\\s*(?:[\\[(]?\\d{1,3}[\\])]\\s*|\\d{1,3}[.)\\-–—:]\\s+)"), "")
+    s = s.replace(Regex("^\\s*(?:[•*·▪◦‣⁃]|[-–—])\\s+"), "")
+    s = s.trim('"', '\'', '“', '”', '‘', '’', '«', '»', '`')
+    s = s.replace(Regex("[\\s,;]+$"), "")
+    s = s.trim('"', '\'', '“', '”', '‘', '’', '«', '»', '`')
+    return s.trim()
+}
+
+/** A batch list: one search per line ("Artist - Title" or a short title). Captions, headers, bullets and quotes are cleaned up; blanks and duplicates removed. */
 fun parseBatchLines(text: String): List<String> {
     val raw = text.replace("\r", "\n")
     val parts = if (raw.contains("\n")) raw.split('\n') else raw.split('|')
     val seen = LinkedHashSet<String>()
     for (p in parts) {
         var line = p.trim()
-        if (line.startsWith("- ") || line.startsWith("• ")) line = line.substring(2).trim()
         if (line.isEmpty()) continue
+        if (line.startsWith("#") || line.startsWith("http://") || line.startsWith("https://")) continue
+        line = stripBatchBullet(line)
+        if (line.isEmpty()) continue
+        if (line.length < 2) continue
+        if (looksLikeBatchHeader(line)) continue
+        // A song line is either "Artist - Title" or a short title; long rambling lines are captions.
+        val wordCount = line.split(Regex("\\s+")).count { it.isNotBlank() }
+        if (wordCount > 12) continue
         if (seen.none { it.equals(line, ignoreCase = true) }) seen.add(line)
     }
     return seen.toList()
@@ -137,26 +180,73 @@ private fun pickFullResult(items: List<SongResult>): SongResult? {
         ?: playable.firstOrNull { it.duration >= 45L }
 }
 
-/** Best match for one batch line: YouTube first, fast fallback to the other enabled sources. Short previews are skipped. */
-internal suspend fun findBestBatchSong(context: Context, line: String, enabled: Set<String>): SongResult? {
-    val yt = try {
-        withContext(Dispatchers.IO) { searchAll(line, setOf("youtube")) }
+private fun pickBatchCandidates(items: List<SongResult>, limit: Int = 3): List<SongResult> {
+    val playable = items.filter { it.kind != "playlist" && it.url.isNotBlank() }
+    val full = playable.filter { it.duration <= 0L || it.duration >= 60L }
+    val short = playable.filter { it.duration in 45..59 }
+    val rest = playable.filter { it !in full && it !in short }
+    return (full + short + rest).distinctBy { it.url }.take(limit)
+}
+
+private suspend fun safeSearchLine(line: String, sources: Set<String>): List<SongResult> {
+    return try {
+        withContext(Dispatchers.IO) { searchAll(line, sources) }.items
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        SearchOutcome(emptyList(), null)
+        emptyList()
     }
-    pickFullResult(yt.items)?.let { return it }
+}
+
+/**
+ * 2.8: several candidates for one batch line, YouTube first and then the other
+ * enabled sources, so a 403 from one source can be skipped for the next.
+ */
+internal suspend fun findBatchCandidates(context: Context, line: String, enabled: Set<String>): List<SongResult> {
+    val out = ArrayList<SongResult>()
+    val ytList = pickBatchCandidates(safeSearchLine(line, setOf("youtube")), 4)
     val others = enabled.filter { it != "youtube" }.toSet()
-    if (others.isEmpty()) return null
-    val rest = try {
-        withContext(Dispatchers.IO) { searchAll(line, others) }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        SearchOutcome(emptyList(), null)
+    val otherList = if (others.isNotEmpty()) pickBatchCandidates(safeSearchLine(line, others), 4) else emptyList()
+    // Interleave YouTube and the other sources so one blocked source does not burn all the tries.
+    val maxN = maxOf(ytList.size, otherList.size)
+    for (i in 0 until maxN) {
+        if (i < ytList.size) out.add(ytList[i])
+        if (i < otherList.size) out.add(otherList[i])
     }
-    return pickFullResult(rest.items)
+    if (out.size < 4) {
+        val pair = cleanSongLineForLyrics(line)
+        val cleaned = listOf(pair.first, pair.second).filter { it.isNotBlank() }.joinToString(" ")
+        if (cleaned.isNotBlank() && !cleaned.equals(line, true)) {
+            out.addAll(pickBatchCandidates(safeSearchLine(cleaned, enabled), 2))
+        }
+        val titleOnly = pair.second
+        if (titleOnly.isNotBlank() && !titleOnly.equals(cleaned, true)) {
+            out.addAll(pickBatchCandidates(safeSearchLine(titleOnly, enabled), 2))
+        }
+    }
+    return out.distinctBy { it.url }.take(8)
+}
+
+/** Best match for one batch line (kept for callers that only need one). */
+internal suspend fun findBestBatchSong(context: Context, line: String, enabled: Set<String>): SongResult? {
+    return findBatchCandidates(context, line, enabled).firstOrNull()
+}
+
+internal fun isBlockedSourceError(e: Throwable?): Boolean {
+    var cur: Throwable? = e
+    var depth = 0
+    while (cur != null && depth < 5) {
+        val m = (cur.message ?: "").lowercase()
+        if (m.contains("403") || m.contains("forbidden") || m.contains("blocked") ||
+            m.contains("401") || m.contains("unauthorized") ||
+            m.contains("sign in to confirm") || m.contains("not a bot")
+        ) {
+            return true
+        }
+        cur = cur.cause
+        depth++
+    }
+    return false
 }
 
 internal suspend fun lyricsForDownloaded(context: Context, folderUri: String?, song: SongResult, savedName: String?): String {
@@ -166,12 +256,12 @@ internal suspend fun lyricsForDownloaded(context: Context, folderUri: String?, s
         if (fromLine.first.isNotBlank()) pair = fromLine
     }
     val hit = try {
-        withContext(Dispatchers.IO) { lookupLyrics(pair.first, pair.second) }
+        withContext(Dispatchers.IO) { lookupLyricsCached(pair.first, pair.second, lyricsAlternateTitles(song)) }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
         null
-    } ?: return "no lyrics found"
+    } ?: return "no lyrics found for this song"
     val base = (savedName ?: song.title).substringBeforeLast('.')
     val ext = if (hit.synced) "lrc" else "txt"
     val ok = withContext(Dispatchers.IO) { saveLyricsFile(context, folderUri, base, hit.text, ext) }
@@ -297,7 +387,10 @@ fun BatchDownloadScreen(
             maxLines = 8
         )
         Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             if (!running) {
                 Button(
                     onClick = { start() },
@@ -310,6 +403,13 @@ fun BatchDownloadScreen(
                 ) { Text("STOP") }
             }
             Spacer(Modifier.width(8.dp))
+            if (!running && lines.any { it.status == BatchStatus.FAILED }) {
+                Button(
+                    onClick = { BatchJobs.retryFailed(context) },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                ) { Text("RETRY FAILED") }
+                Spacer(Modifier.width(8.dp))
+            }
             if (!running) {
                 OutlinedButton(onClick = { copyLink() }) { Text("COPY LINK") }
             }

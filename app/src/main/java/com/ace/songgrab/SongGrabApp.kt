@@ -21,6 +21,7 @@ class CrashApp : Application() {
     override fun onCreate() {
         super.onCreate()
         ensureNewPipe()
+        LyricsCache.bind(applicationContext)
         addonContext = applicationContext
         addonPrefs = applicationContext.getSharedPreferences("songgrab", Context.MODE_PRIVATE)
         installCrashHandler(applicationContext)

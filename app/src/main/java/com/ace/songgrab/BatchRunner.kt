@@ -151,48 +151,103 @@ object BatchJobs {
                             val idx = indices[pos]
                             val rawLine = lines.getOrNull(idx)?.line ?: continue
                             updateLine(idx) { it.copy(status = BatchStatus.SEARCHING, note = "searching…") }
-                            val best = try {
-                                findBestBatchSong(context, rawLine, enabled)
+                            val candidates = try {
+                                findBatchCandidates(context, rawLine, enabled)
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
-                                null
+                                emptyList()
                             }
                             if (!running) break
-                            if (best == null) {
+                            if (candidates.isEmpty()) {
                                 updateLine(idx) { it.copy(status = BatchStatus.FAILED, note = "no match") }
                                 persist(force = true)
                                 continue
                             }
-                            updateLine(idx) {
-                                it.copy(
-                                    status = BatchStatus.DOWNLOADING,
-                                    note = best.title,
-                                    songTitle = best.title,
-                                    progress = 0f
+                            var chosen: SongResult? = null
+                            var savedFile: SavedFile? = null
+                            var chosenEntry: QueueEntry? = null
+                            var blockedTries = 0
+                            var lastFailure = "no source worked"
+                            for ((candIndex, cand) in candidates.withIndex()) {
+                                if (!running) break
+                                val firstTry = candIndex == 0
+                                updateLine(idx) {
+                                    it.copy(
+                                        status = BatchStatus.DOWNLOADING,
+                                        note = if (firstTry) cand.title else "blocked source, trying next · " + cand.title,
+                                        songTitle = cand.title,
+                                        progress = 0f
+                                    )
+                                }
+                                persist(force = true)
+                                val entry = QueueEntry(
+                                    key = DownloadHub.entryKey(cand, DownloadMode.AUDIO),
+                                    song = cand,
+                                    mode = DownloadMode.AUDIO
                                 )
-                            }
-                            persist(force = true)
-                            val entry = QueueEntry(
-                                key = DownloadHub.entryKey(best, DownloadMode.AUDIO),
-                                song = best,
-                                mode = DownloadMode.AUDIO
-                            )
-                            val control = DownloadControl()
-                            try {
-                                val saved = withContext(Dispatchers.IO) {
-                                    downloadItem(context, entry, activeFolder, null, control) { pct, msg ->
-                                        withContext(Dispatchers.Main) {
-                                            updateLine(idx) {
-                                                it.copy(
-                                                    progress = pct.coerceIn(0f, 1f),
-                                                    note = msg ?: best.title
-                                                )
+                                val control = DownloadControl()
+                                val saved = try {
+                                    withContext(Dispatchers.IO) {
+                                        downloadItem(context, entry, activeFolder, null, control) { pct, msg ->
+                                            withContext(Dispatchers.Main) {
+                                                updateLine(idx) {
+                                                    it.copy(
+                                                        progress = pct.coerceIn(0f, 1f),
+                                                        note = if (firstTry) (msg ?: cand.title)
+                                                        else "blocked source, trying next · " + (msg ?: cand.title)
+                                                    )
+                                                }
                                             }
                                         }
                                     }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    if (isBlockedSourceError(e)) {
+                                        blockedTries++
+                                        lastFailure = "source blocked"
+                                        updateLine(idx) {
+                                            it.copy(
+                                                status = BatchStatus.SEARCHING,
+                                                note = "blocked source, trying next",
+                                                progress = 0f
+                                            )
+                                        }
+                                    } else {
+                                        lastFailure = e.message ?: e.javaClass.simpleName
+                                        updateLine(idx) {
+                                            it.copy(
+                                                status = BatchStatus.SEARCHING,
+                                                note = "failed: $lastFailure · trying next source",
+                                                progress = 0f
+                                            )
+                                        }
+                                    }
+                                    persist(force = true)
+                                    null
                                 }
-                                DownloadHub.finish(context, entry, saved)
+                                if (saved != null) {
+                                    chosen = cand
+                                    savedFile = saved
+                                    chosenEntry = entry
+                                    break
+                                }
+                            }
+                            if (!running) break
+                            val pick = chosen
+                            val saved = savedFile
+                            val usedEntry = chosenEntry
+                            if (pick == null || saved == null || usedEntry == null) {
+                                val note = if (blockedTries > 0) "failed: source blocked" else "failed: $lastFailure"
+                                updateLine(idx) {
+                                    it.copy(status = BatchStatus.FAILED, progress = 0f, note = note)
+                                }
+                                persist(force = true)
+                                continue
+                            }
+                            try {
+                                DownloadHub.finish(context, usedEntry, saved)
                                 markBatchDone(prefs, rawLine)
                                 val full = saved.size >= 80_000
                                 updateLine(idx) {
@@ -210,11 +265,11 @@ object BatchJobs {
                                 persist(force = true)
                                 launch {
                                     val lyricNote = try {
-                                        lyricsForDownloaded(context, activeFolder, best, saved.name)
+                                        lyricsForDownloaded(context, activeFolder, pick, saved.name)
                                     } catch (e: CancellationException) {
                                         throw e
                                     } catch (e: Exception) {
-                                        "no lyrics found"
+                                        "no lyrics found for this song"
                                     }
                                     updateLine(idx) { it.copy(lyricsState = lyricNote) }
                                     persist(force = true)
@@ -240,6 +295,25 @@ object BatchJobs {
                 DownloadService.refresh(context)
             }
         }
+    }
+
+    fun retryFailed(context: Context) {
+        if (running) return
+        bind(context)
+        var any = false
+        for (i in lines.indices) {
+            if (lines[i].status == BatchStatus.FAILED) {
+                lines[i] = BatchLine(lines[i].line)
+                any = true
+            }
+        }
+        if (!any) return
+        if (activeFolder == null) activeFolder = folderUri
+        statusMsg = null
+        running = true
+        persist(force = true)
+        DownloadService.start(context)
+        launchWorkers(context.applicationContext)
     }
 
     fun stop(context: Context) {

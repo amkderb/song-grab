@@ -13,53 +13,23 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import org.json.JSONObject
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
 
 /**
- * Lyrics come from lyrics.ovh, a free public lyrics API that needs no key.
- * Artist and title are taken from the result row; anything in brackets in the
- * title is dropped so "(Official Video)" does not break the lookup.
+ * 2.8: the old lyrics.ovh-only fetch (which showed "Lyrics service returned
+ * HTTP 400" for Arabic or unusual titles) now goes through the same robust
+ * multi-source lookup as the rest of Sonar, with the lyrics cache and a
+ * friendly "No lyrics found for this song" on a miss.
  */
 fun lyricsArtistTitle(item: SongResult): Pair<String, String> {
-    val artist = item.uploader
-        .replace(Regex("(?i)\\s*-\\s*topic$"), "")
-        .trim()
-    var title = item.title
-    title = title.replace(Regex("\\([^)]*\\)"), " ")
-    title = title.replace(Regex("\\[[^]]*]"), " ")
-    title = title.replace(Regex("(?i)\\s*(official\\s*)?(video|audio|lyrics?|visualizer|clip)\\s*$"), " ")
-    if (title.contains(" - ")) {
-        val parts = title.split(" - ", limit = 2)
-        title = parts[1]
-    }
-    title = title.replace(Regex("\\s+"), " ").trim()
-    return Pair(artist.ifBlank { "Unknown" }, title.ifBlank { item.title })
+    return bestLyricsArtistTitle(item)
 }
 
 fun fetchLyrics(artist: String, title: String): String {
-    val url = "https://api.lyrics.ovh/v1/" +
-        URLEncoder.encode(artist, "UTF-8") + "/" + URLEncoder.encode(title, "UTF-8")
-    val conn = URL(url).openConnection() as HttpURLConnection
-    conn.connectTimeout = 15000
-    conn.readTimeout = 15000
-    conn.setRequestProperty("User-Agent", NetDownloader.USER_AGENT)
-    try {
-        if (conn.responseCode == 404) {
-            throw IOException("No lyrics found for \"$title\" by $artist")
-        }
-        if (conn.responseCode !in 200..299) {
-            throw IOException("Lyrics service returned HTTP ${conn.responseCode}")
-        }
-        val body = conn.inputStream.bufferedReader().use { it.readText() }
-        val lyrics = JSONObject(body).optString("lyrics")
-        if (lyrics.isBlank()) throw IOException("No lyrics found for \"$title\" by $artist")
-        return lyrics.replace(Regex("\\r\\n?"), "\n").trim()
-    } finally {
-        conn.disconnect()
+    return try {
+        fetchLyricsSmart(artist, title)
+    } catch (e: IOException) {
+        throw IOException("No lyrics found for this song")
     }
 }
 

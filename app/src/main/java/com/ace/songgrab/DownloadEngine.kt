@@ -14,7 +14,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import org.schabi.newpipe.extractor.MediaFormat
 import org.schabi.newpipe.extractor.NewPipe
+import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import java.io.File
 import java.io.FileOutputStream
@@ -86,7 +88,7 @@ suspend fun downloadItem(
     } else {
         tempFileFor(context, key)
     }
-    val pick = resolvePick(item, entry.mode)
+    var pick = resolvePick(item, entry.mode)
     val notes = ArrayList<String>()
     if (!pick.note.isNullOrBlank()) notes.add(pick.note)
     val clipAsked = entry.clipStartSec > 0 || entry.clipEndSec > 0
@@ -122,6 +124,22 @@ suspend fun downloadItem(
                 if (temp.exists()) temp.delete()
                 downloadToFile(pick.url, temp, pick.suffix, control, null) { pct ->
                     onUpdate(pct, dlLabel)
+                }
+            } else if (!item.direct && isBlockedSourceError(e)) {
+                // 2.8: the signed media URL was rejected (403); resolve a fresh stream, preferring another container, once.
+                val again = try {
+                    resolvePick(item, entry.mode, alternate = true)
+                } catch (_: Exception) {
+                    null
+                }
+                if (again != null && again.url != pick.url) {
+                    pick = again
+                    if (temp.exists()) temp.delete()
+                    downloadToFile(pick.url, temp, pick.suffix, control, null) { pct ->
+                        onUpdate(pct, dlLabel)
+                    }
+                } else {
+                    throw e
                 }
             } else {
                 throw e
@@ -238,7 +256,17 @@ internal fun looksLikeHls(url: String, ext: String?): Boolean {
     return path.endsWith(".m3u8")
 }
 
-private suspend fun resolvePick(item: SongResult, mode: DownloadMode): StreamPick {
+private fun pickAlternateAudio(streams: List<AudioStream>): AudioStream? {
+    val usable = streams.filter { it.content.isNotBlank() }
+    if (usable.isEmpty()) return null
+    val nonM4a = usable.filter { it.format != MediaFormat.M4A }
+    val pool = if (nonM4a.isNotEmpty()) nonM4a else usable
+    val withBitrate = pool.filter { it.averageBitrate > 0 }
+    if (withBitrate.isEmpty()) return pool.first()
+    return withBitrate.minByOrNull { kotlin.math.abs(it.averageBitrate - 128000) } ?: pool.first()
+}
+
+private suspend fun resolvePick(item: SongResult, mode: DownloadMode, alternate: Boolean = false): StreamPick {
     if (item.direct) {
         val ext = (item.ext ?: extFromUrl(item.url) ?: "bin").lowercase()
         val mime = item.mime ?: mimeForExt(ext)
@@ -274,7 +302,7 @@ private suspend fun resolvePick(item: SongResult, mode: DownloadMode): StreamPic
         val mime = vp.stream.format?.mimeType ?: mimeForExt(suffix)
         return StreamPick(vp.stream.content, suffix, mime, title, artist, cover, vp.note)
     }
-    val stream = pickAudio(info.audioStreams)
+    val stream = (if (alternate) pickAlternateAudio(info.audioStreams) else pickAudio(info.audioStreams))
         ?: throw IOException("No audio stream found for this video")
     val suffix = stream.format?.suffix ?: "m4a"
     val mime = stream.format?.mimeType ?: "audio/mp4"

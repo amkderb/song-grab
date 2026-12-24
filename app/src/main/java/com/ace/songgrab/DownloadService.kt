@@ -435,7 +435,8 @@ class DownloadService : Service() {
                 DownloadHub.persist()
                 throw e
             } catch (e: Exception) {
-                val msg = e.message ?: e.javaClass.simpleName
+                val blocked = isBlockedSourceError(e)
+                val msg = if (blocked) "source blocked" else (e.message ?: e.javaClass.simpleName)
                 val attempt = retries[key] ?: 0
                 if (attempt < MAX_RETRIES && looksTransient(e)) {
                     retries[key] = attempt + 1
@@ -468,6 +469,7 @@ class DownloadService : Service() {
     }
 
     private fun looksTransient(e: Exception): Boolean {
+        if (isBlockedSourceError(e)) return false
         val msg = (e.message ?: "").lowercase()
         if (msg.contains("http 400") || msg.contains("http 401") || msg.contains("http 403") ||
             msg.contains("http 404") || msg.contains("http 410") || msg.contains("no audio stream") ||

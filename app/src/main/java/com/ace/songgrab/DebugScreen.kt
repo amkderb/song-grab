@@ -21,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -28,6 +29,9 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun DebugScreen(onBack: () -> Unit, onOpenPlayer: () -> Unit = {}) {
@@ -35,6 +39,8 @@ fun DebugScreen(onBack: () -> Unit, onOpenPlayer: () -> Unit = {}) {
     val clipboard = LocalClipboardManager.current
     val prefs = remember { prefsOf(context) }
     var crash by remember { mutableStateOf(readCrash(context)) }
+    val debugScope = rememberCoroutineScope()
+    var testResult by remember { mutableStateOf<String?>(null) }
     val prefsText = remember {
         buildString {
             val all = prefs.all.toSortedMap()
@@ -170,6 +176,36 @@ fun DebugScreen(onBack: () -> Unit, onOpenPlayer: () -> Unit = {}) {
             }
         }) {
             Text("Test download")
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = {
+                val sample = "TUL8TE - the popular ones (copy the list into Sonar → Search → PASTE LIST and it takes the batch):\n1. Heseeny\n\"El Hob Gany\"\n- Habibi Leh\n• Ma Tegi A'adi Aleiki"
+                val parsed = parseBatchLines(sample)
+                testResult = "batch cleanup: ${parsed.size} lines · ${parsed.joinToString(" / ")}"
+            }) {
+                Text("Test batch cleanup")
+            }
+            OutlinedButton(onClick = {
+                testResult = "testing lyrics…"
+                debugScope.launch {
+                    val res = withContext(Dispatchers.IO) {
+                        try {
+                            val text = fetchLyricsSmart("Eminem", "Lose Yourself")
+                            "lyrics ok: ${text.length} chars"
+                        } catch (e: Exception) {
+                            "lyrics: ${e.message ?: e.javaClass.simpleName}"
+                        }
+                    }
+                    testResult = res
+                }
+            }) {
+                Text("Test lyrics")
+            }
+        }
+        testResult?.let { res ->
+            Spacer(Modifier.height(6.dp))
+            Text(res, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

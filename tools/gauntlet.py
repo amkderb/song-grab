@@ -572,7 +572,7 @@ def run():
                 # The Debug screen carries a self-made 8 second test tone, so
                 # the Gauntlet can drive the player without any network.
                 dn = dump_nodes() or []
-                log("debug version 2.7: " + ("yes" if any("2.7" in (n["text"] or "") for n in dn) else "no"))
+                log("debug version 2.8: " + ("yes" if any("2.8" in (n["text"] or "") for n in dn) else "no"))
                 tone = scroll_to_text(["Play test tone"], tries=4)
                 if tone:
                     tap_xy(tone["cx"], tone["cy"], "Play test tone")
@@ -648,6 +648,31 @@ def run():
                     time.sleep(1.0)
                 else:
                     log("Test download button not found on Debug screen")
+                bc = scroll_to_text(["Test batch cleanup"], tries=6)
+                if bc:
+                    tap_xy(bc["cx"], bc["cy"], "Test batch cleanup")
+                    time.sleep(1.0)
+                    bn = dump_nodes() or []
+                    hit = next((n["text"] for n in bn if "batch cleanup:" in (n["text"] or "")), "")
+                    log("2.8 batch cleanup: " + (hit or "not shown"))
+                    screenshot("debug_batch_cleanup")
+                else:
+                    log("Test batch cleanup button not found on Debug screen")
+                tl = scroll_to_text(["Test lyrics"], tries=6)
+                if tl:
+                    tap_xy(tl["cx"], tl["cy"], "Test lyrics")
+                    deadline = time.time() + 30
+                    lr = ""
+                    while time.time() < deadline:
+                        ln = dump_nodes() or []
+                        lr = next((n["text"] for n in ln if (n["text"] or "").startswith("lyrics")), "")
+                        if lr and "testing" not in lr:
+                            break
+                        time.sleep(1.5)
+                    log("2.8 lyrics test: " + (lr or "not shown"))
+                    screenshot("debug_lyrics_test")
+                else:
+                    log("Test lyrics button not found on Debug screen")
             tap_text(["Back"], timeout=5)
             time.sleep(1.5)
         else:
