@@ -1,0 +1,47 @@
+name: Apply 2.9
+
+on:
+  push:
+    paths:
+      - '.github/workflows/s29.yml'
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cancel stray build on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for id in $(gh run list --workflow build.yml --limit 10 --json databaseId,headSha -q ".[] | select(.headSha==\"$GITHUB_SHA\") | .databaseId" -R "${{ github.repository }}"); do gh run cancel "$id" -R "${{ github.repository }}" || true; done
+      - name: Download and apply
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p s29patch
+          gh release download latest -p "s29-apply.tar.gz" -D s29patch -R "${{ github.repository }}" --clobber
+          tar xzf s29patch/s29-apply.tar.gz -C .
+          rm -rf s29patch
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Sonar 2.9: synced lyric alignment + offset, seek-to-0 fix, v2.9/vc12"
+          git push origin HEAD:main
+      - name: Remove the temp workflow and asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git pull --rebase origin main || true
+          git rm -f .github/workflows/s29.yml || true
+          git commit -m "Remove 2.9 apply workflow [skip ci]" || true
+          git push origin HEAD:main || true
+          gh release delete-asset latest s29-apply.tar.gz -y -R "${{ github.repository }}" || true
+      - name: Dispatch Build APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run build.yml --ref main -R "${{ github.repository }}"
