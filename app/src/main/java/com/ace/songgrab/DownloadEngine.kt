@@ -90,7 +90,8 @@ suspend fun downloadItem(
     }
     var pick = resolvePick(item, entry.mode)
     val notes = ArrayList<String>()
-    if (!pick.note.isNullOrBlank()) notes.add(pick.note)
+    val pickNote = pick.note
+    if (!pickNote.isNullOrBlank()) notes.add(pickNote)
     val clipAsked = entry.clipStartSec > 0 || entry.clipEndSec > 0
     val clipValid = clipAsked && (entry.clipEndSec == 0 || entry.clipEndSec > entry.clipStartSec)
     if (clipAsked && !clipValid) notes.add("clip end was before start, so the whole file was saved")

@@ -337,8 +337,9 @@ private fun lrclibGet(artist: String, title: String): LyricsHit? {
             res = lyricsHttpGetFull(retry, 6500)
         }
     }
-    if (res.code !in 200..299 || res.body == null) return null
-    return lrclibPick(res.body, "$artist $title")
+    val body = res.body
+    if (res.code !in 200..299 || body == null) return null
+    return lrclibPick(body, "$artist $title")
 }
 
 private fun lrclibSearch(query: String): LyricsHit? {
@@ -350,8 +351,9 @@ private fun lrclibSearch(query: String): LyricsHit? {
             res = lyricsHttpGetFull("https://lrclib.net/api/search?q=" + lyricsUrlEncode(short), 6500)
         }
     }
-    if (res.code !in 200..299 || res.body == null) return null
-    return lrclibPick(res.body, query)
+    val body = res.body
+    if (res.code !in 200..299 || body == null) return null
+    return lrclibPick(body, query)
 }
 
 private fun lrclibStructured(artist: String, title: String): LyricsHit? {
@@ -371,8 +373,9 @@ private fun lrclibStructured(artist: String, title: String): LyricsHit? {
             )
         }
     }
-    if (res.code !in 200..299 || res.body == null) return null
-    return lrclibPick(res.body, "$artist $title")
+    val body = res.body
+    if (res.code !in 200..299 || body == null) return null
+    return lrclibPick(body, "$artist $title")
 }
 
 private fun lyricsOvh(artist: String, title: String): LyricsHit? {
@@ -391,9 +394,10 @@ private fun lyricsOvh(artist: String, title: String): LyricsHit? {
             )
         }
     }
-    if (res.code !in 200..299 || res.body == null) return null
+    val body = res.body
+    if (res.code !in 200..299 || body == null) return null
     val lyrics = try {
-        JSONObject(res.body).optString("lyrics")
+        JSONObject(body).optString("lyrics")
     } catch (_: Exception) {
         ""
     }
@@ -407,9 +411,10 @@ private fun lyricsOvhSuggest(query: String): LyricsHit? {
         "https://api.lyrics.ovh/suggest/" + lyricsUrlEncode(shortenTitle(query)),
         6500
     )
-    if (res.code !in 200..299 || res.body == null) return null
+    val body = res.body
+    if (res.code !in 200..299 || body == null) return null
     val data = try {
-        JSONObject(res.body).optJSONArray("data")
+        JSONObject(body).optJSONArray("data")
     } catch (_: Exception) {
         null
     } ?: return null
@@ -430,9 +435,10 @@ private fun lyristLookup(song: String, artist: String): LyricsHit? {
         "https://lyrist.vercel.app/api/" + lyricsUrlEncode(song) + "/" + lyricsUrlEncode(a),
         6500
     )
-    if (res.code !in 200..299 || res.body == null) return null
+    val body = res.body
+    if (res.code !in 200..299 || body == null) return null
     val lyrics = try {
-        JSONObject(res.body).optString("lyrics")
+        JSONObject(body).optString("lyrics")
     } catch (_: Exception) {
         ""
     }
