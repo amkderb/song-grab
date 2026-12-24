@@ -1,6 +1,9 @@
 name: Apply Sonar 2.7
 
 on:
+  push:
+    paths:
+      - .github/workflows/s27.yml
   workflow_dispatch:
 
 permissions:
